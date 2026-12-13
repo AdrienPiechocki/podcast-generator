@@ -20,7 +20,7 @@ Automatic technical podcast generator in French and English. The script picks a 
 |------|------|---------|
 | Python 3.9+ | Run the script | [python.org](https://www.python.org/downloads/) |
 | [Ollama](https://ollama.com) | Local LLM | See platform instructions below |
-| `gemma3n` model | Text generation | `ollama pull gemma3n` |
+| `gemma4` model | Text generation | `ollama pull gemma4` |
 
 ---
 
@@ -38,7 +38,7 @@ Install Ollama:
 
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
-ollama pull gemma3n
+ollama pull gemma4
 ```
 
 Python dependencies are installed automatically in a `.venv/` virtualenv on first run.
@@ -55,7 +55,7 @@ cd podcast-generator
 Install Ollama: download the installer from [ollama.com](https://ollama.com), then in a terminal:
 
 ```bat
-ollama pull gemma3n
+ollama pull gemma4
 ```
 
 Python dependencies are installed automatically in a `.venv\` virtualenv on first run.
@@ -134,7 +134,7 @@ run.bat --lang en "Containerization in critical environments"
 
 | Environment variable | Default | Role |
 |----------|---------|------|
-| `PODCAST_MODEL` | `gemma3n` | Ollama model |
+| `PODCAST_MODEL` | `gemma4` | Ollama model |
 | `PODCAST_KEEP_ALIVE` | `0` | How long the model stays loaded once the script is written (`0` = unloaded immediately) |
 
 `MAX_RETRIES` (retries on LLM failure, default `3`) can be adjusted in `main.py`.
@@ -197,7 +197,7 @@ Make sure the service is running:
 - **Linux:** `ollama serve`
 - **Windows:** Ollama runs as a background service after installation. If it is not responding, relaunch it from the Start menu or run `ollama serve` in a terminal.
 
-If the model is not yet downloaded: `ollama pull gemma3n`.
+If the model is not yet downloaded: `ollama pull gemma4`.
 
 ### LLM response truncated
 

@@ -51,19 +51,20 @@ def suppress_all_output():
 # ---------------------------
 # ⚙️ Config
 # ---------------------------
-MODEL = os.getenv("PODCAST_MODEL", "gemma3n")
+MODEL = os.getenv("PODCAST_MODEL", "gemma4")
 # Le modèle reste chargé pendant toute la génération, puis on applique cette valeur.
 # "0" = déchargement immédiat.
 KEEP_ALIVE = os.getenv("PODCAST_KEEP_ALIVE", "0")
 SESSION_KEEP_ALIVE = "10m"
-NUM_CTX = 8192
+NUM_CTX = 12288
 MAX_RETRIES = 3
 LANG_DIR = os.path.join(os.path.dirname(__file__), "lang")
 HISTORY_SIZE = 10
 HISTORY_FILE = os.path.join(os.path.dirname(__file__), ".podcast_history.json")
 TITLES_PER_GENERATION = 5
-# Nombre de noms propres repris d'une section précédente à partir duquel on réécrit
-MAX_REPEATED_NAMES = 1
+# Au-delà de ce nombre de noms propres repris des parties précédentes, on réécrit.
+# Des reprises sont normales : toutes les parties parlent du même sujet.
+MAX_REPEATED_NAMES = 5
 now = datetime.now()
 
 # ---------------------------
@@ -155,7 +156,7 @@ def save_history(history: dict) -> None:
 # 🔍 Web context
 # ---------------------------
 MAX_SOURCES = 3
-MAX_SOURCE_CHARS = 2000
+MAX_SOURCE_CHARS = 2500
 NOISE_DOMAINS = ("pinterest", "reddit", "quora", "forum", "amazon", "ebay", "youtube")
 NO_WEB_DATA = "Pas de données web récentes disponibles."
 
@@ -177,7 +178,7 @@ def search_web(query: str) -> list[dict]:
         log.warning(f"Recherche web échouée pour « {query} » : {e}")
         return []
 
-def get_web_context(query: str, current_date: str = "", fallback: str = "") -> str:
+def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA) -> str:
     context_parts = []
     seen = set()
     year = current_date.split()[-1] if current_date else ""
@@ -212,8 +213,8 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "") -> s
     if context_parts:
         log.info(f"Sources web retenues : {len(context_parts)}")
     else:
-        log.warning("Aucune source web : le podcast repose sur les seules connaissances du modèle")
-    return "\n".join(context_parts) if context_parts else NO_WEB_DATA
+        log.warning(f"Aucune source web pour « {query} »")
+    return "\n".join(context_parts) if context_parts else default
 
 # ---------------------------
 # 🔧 LLM utilities
@@ -240,14 +241,14 @@ def call_llm(prompt: str, system_prompt: Optional[str] = None, temperature: floa
         options = {
             "temperature": temperature,
             "top_p": 0.95,
-            "repeat_penalty": 1.2,
+            "repeat_penalty": 1.1,
             "num_predict": budget,
             "num_ctx": NUM_CTX,
             **(extra_options or {}),
         }
         try:
             response = ollama.chat(model=MODEL, messages=messages, options=options,
-                                   keep_alive=SESSION_KEEP_ALIVE)
+                                   keep_alive=SESSION_KEEP_ALIVE, think=False)
             content = response["message"]["content"].strip()
             if not content:
                 raise ValueError("Empty response from model")
@@ -339,24 +340,30 @@ def remember_topic(history: dict, seed_topic: str, title: str) -> None:
 # ---------------------------
 # 📋 Outline generation
 # ---------------------------
-def generate_outline(topic: str, L: dict, system_prompt: str) -> list[str]:
-    prompt = L["prompts"]["outline_generation"].format(topic=topic)
+def generate_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -> list[tuple[str, str]]:
+    """Retourne les parties : (question à laquelle répondre, mots-clés pour la recherche web)."""
+    prompt = L["prompts"]["outline_generation"].format(topic=topic, theme=theme or topic)
 
-    raw = call_llm(prompt, system_prompt, temperature=1.0)
+    raw = call_llm(prompt, system_prompt, temperature=0.5)
 
-    sections = extract_tag_list(raw, "P")
-    if len(sections) < 2:
+    lines = extract_tag_list(raw, "P")
+    if len(lines) < 3:
         # Balises mal fermées : on garde toute ligne qui en porte une
-        sections = [l.strip() for l in raw.splitlines() if re.search(r'\[/?P\]?', l, re.IGNORECASE)]
+        lines = [l for l in raw.splitlines() if re.search(r'\[/?P\]?', l, re.IGNORECASE)]
 
-    sections = [re.sub(r'</?\w+>|\[/?\w+\]?', '', s).strip() for s in sections]
-    sections = [s.split("\n")[0][:60] for s in sections if s.strip()]
+    outline = []
+    for line in lines:
+        line = re.sub(r'</?\w+>|\[/?\w+\]?|\*', '', line).strip()
+        question, _, query = line.partition("|")
+        question = question.strip()[:160]
+        if question:
+            outline.append((question, query.strip()[:100] or f"{topic} {question}"))
 
-    if len(sections) < 2:
+    if len(outline) < 3:
         log.warning(f"Outline too short, using default. Réponse du modèle : {raw[:300]!r}")
-        sections = L["fallback"]["outline"]
+        outline = [(q, f"{topic} {q}") for q in L["fallback"]["outline"]]
 
-    return sections[:6]
+    return outline[:5]
 
 # ---------------------------
 # ✍️ Section generation
@@ -395,7 +402,7 @@ def repeated_names(text: str, previous_texts: list[str], subject: str) -> list[s
     )
 
 
-def generate_section(topic: str, section: str, previous_sections: list[dict], previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str) -> str:
+def generate_section(topic: str, section: str, goal: str, previous_sections: list[dict], previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str) -> str:
     already_covered = ""
     all_keywords = ""
     if previous_sections:
@@ -409,13 +416,14 @@ def generate_section(topic: str, section: str, previous_sections: list[dict], pr
     base_prompt_kwargs = dict(
         topic=topic,
         section=section,
+        goal=goal,
         already_covered=already_covered,
         other_sections=", ".join(other_sections),
         style=L["target_style"]
     )
 
     prompt = L["prompts"]["section_generation"].format(**base_prompt_kwargs)
-    raw = call_llm(prompt, system_prompt, temperature=0.8)
+    raw = call_llm(prompt, system_prompt, temperature=0.4, max_tokens=1600)
     content = extract_tag(raw, "P") or clean_text(raw)
 
     # Une seule réécriture si trop de noms reviennent ; on garde la meilleure version
@@ -428,7 +436,7 @@ def generate_section(topic: str, section: str, previous_sections: list[dict], pr
     violations_str = ", ".join(repeated)
     log.warning(L["log_messages"]["log_verify_fail"].format(section=section, violations=violations_str))
     regen_prompt = L["prompts"]["section_regenerate"].format(**base_prompt_kwargs, violations=violations_str)
-    raw = call_llm(regen_prompt, system_prompt, temperature=1.0)
+    raw = call_llm(regen_prompt, system_prompt, temperature=0.6, max_tokens=1600)
     rewritten = extract_tag(raw, "P") or clean_text(raw)
 
     if len(repeated_names(rewritten, previous_texts, subject)) < len(repeated):
@@ -472,26 +480,30 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
     locale = L.get("locale", "en_US")
     date = format_date(now, format='MMMM yyyy', locale=locale).capitalize()
     web_data = get_web_context(topic, current_date=date, fallback=seed_topic)
-    system_date=L["prompts"]["system_date"].format(date=date)
-    system_data=L["prompts"]["system_data"].format(context=web_data)
-    system_prompt = system_date + system_data
+    system_date = L["prompts"]["system_date"].format(date=date)
+    system_prompt = system_date + L["prompts"]["system_data"].format(context=web_data)
 
     log.info(msgs["generating_outline"])
-    outline = generate_outline(topic, L, system_prompt)
-    log.info(f"Outline: {outline}")
+    outline = generate_outline(topic, L, system_prompt, seed_topic)
+    questions = [question for question, _ in outline]
+    log.info(f"Outline: {questions}")
 
     sections = []
     processed_sections = []
 
     log.info(msgs["generating_intro"])
-    intro = generate_intro(topic, outline, L, system_prompt)
+    intro = generate_intro(topic, questions, L, system_prompt)
     sections.append(intro)
 
-    for i, section in enumerate(outline):
-        other_sections = outline.copy()
-        other_sections.remove(section)
+    for i, (section, query) in enumerate(outline):
+        other_sections = [q for q in questions if q != section]
         log.info(msgs["generating_section"].format(i=i + 1, total=len(outline), section=section))
-        text = generate_section(topic, section, processed_sections, sections[1:], other_sections, L, system_prompt)
+        # Chaque partie a sa propre documentation, à défaut celle du sujet
+        # L'objectif de chaque partie est fixe, quelle que soit la question posée par le modèle
+        role = L["roles"][i]
+        section_data = get_web_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data)
+        section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
+        text = generate_section(topic, section, role["goal"], processed_sections, sections[1:], other_sections, L, section_prompt)
         sections.append(text)
         points = resume_section(text, L)
         processed_sections.append(points)
