@@ -62,7 +62,8 @@ LANG_DIR = os.path.join(os.path.dirname(__file__), "lang")
 HISTORY_SIZE = 10
 HISTORY_FILE = os.path.join(os.path.dirname(__file__), ".podcast_history.json")
 TITLES_PER_GENERATION = 5
-MAX_VERIFY_RETRIES = 2
+# Nombre de noms propres repris d'une section précédente à partir duquel on réécrit
+MAX_REPEATED_NAMES = 1
 now = datetime.now()
 
 # ---------------------------
@@ -360,58 +361,40 @@ def generate_outline(topic: str, L: dict, system_prompt: str) -> list[str]:
 # ✍️ Section generation
 # ---------------------------
 # ---------------------------
-# 🔍 Keyword filtering
+# 🔍 Repetition check
 # ---------------------------
-MIN_KW_LEN = 4
-GENERIC_WORDS = {
-    # French
-    "avancées", "applications", "efficacité", "optimisation", "durabilité",
-    "prédiction", "résistance", "température", "pression", "déformation",
-    "propriétés", "composition", "matériaux", "transformation", "scénarios",
-    "géométries", "résultats", "processus", "méthodes", "systèmes",
-    "modèles", "analyse", "données", "contexte", "approche", "impact",
-    # English
-    "advances", "applications", "efficiency", "optimization", "durability",
-    "prediction", "resistance", "temperature", "pressure", "deformation",
-    "properties", "composition", "materials", "transformation", "scenarios",
-    "geometries", "results", "processes", "methods", "systems",
-    "models", "analysis", "context", "approach", "impact", "data",
-}
+WORD_PATTERN = re.compile(r"[^\W\d_][\w-]*")
 
-def filter_keywords(raw_keywords: str, allowed_text: str = "") -> str:
-    """Remove generic/short keywords, and the words of the subject itself, from the blocklist."""
-    allowed = allowed_text.lower()
-    lines = [l.strip().lstrip("- ") for l in re.split(r"[\n,;]", raw_keywords) if l.strip()]
-    filtered = [
-        l for l in lines
-        if len(l) >= MIN_KW_LEN and l.lower() not in GENERIC_WORDS and l.lower() not in allowed
-    ]
-    return "\n".join(f"- {l}" for l in filtered)
+def proper_nouns(text: str) -> set[str]:
+    """Noms propres et sigles : une majuscule ailleurs qu'en début de phrase, ou tout en capitales.
+    Les mots qui se suivent forment un seul nom (« Red Hat »)."""
+    names = set()
+    for sentence in re.split(r'[.!?…:«"“]+|\n', text):
+        current, end = [], 0
+        for position, match in enumerate(WORD_PATTERN.finditer(sentence)):
+            word = match.group()
+            is_name = len(word) >= 2 and word[0].isupper() and (position > 0 or word.isupper())
+            if current and not (is_name and sentence[end:match.start()] == " "):
+                names.add(" ".join(current))
+                current = []
+            if is_name:
+                current.append(word)
+                end = match.end()
+        if current:
+            names.add(" ".join(current))
+    return names
 
-
-def verify_section(text: str, forbidden_keywords: str, L: dict, allowed_text: str = "") -> Optional[list[str]]:
-    """Check if text uses any forbidden keywords. Returns list of violations or None if OK."""
-    filtered = filter_keywords(forbidden_keywords, allowed_text)
-    if not filtered.strip():
-        return None
-
-    prompt = L["prompts"]["section_verify"].format(
-        forbidden=filtered,
-        text=text
+def repeated_names(text: str, previous_texts: list[str], subject: str) -> list[str]:
+    """Noms des sections précédentes réutilisés ici, hors mots du sujet et du plan."""
+    subject_words = {w.lower() for w in WORD_PATTERN.findall(subject)}
+    seen = set().union(*(proper_nouns(t) for t in previous_texts))
+    return sorted(
+        name for name in seen
+        if not set(name.lower().split()) <= subject_words and re.search(rf"\b{re.escape(name)}\b", text)
     )
-    raw = call_llm(prompt, temperature=0.0, max_tokens=128)
-    if "[OK]" in raw.upper():
-        return None
-
-    match = re.search(r'\[FAIL\](.*?)\[/FAIL\]', raw, re.DOTALL | re.IGNORECASE)
-    if match:
-        violations = [v.strip() for v in match.group(1).split(",") if v.strip()]
-        return violations if violations else None
-
-    return None
 
 
-def generate_section(topic: str, section: str, previous_sections: list[dict], other_sections: list[str], L: dict, system_prompt: str) -> str:
+def generate_section(topic: str, section: str, previous_sections: list[dict], previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str) -> str:
     already_covered = ""
     all_keywords = ""
     if previous_sections:
@@ -434,29 +417,21 @@ def generate_section(topic: str, section: str, previous_sections: list[dict], ot
     raw = call_llm(prompt, system_prompt, temperature=0.8)
     content = extract_tag(raw, "P") or clean_text(raw)
 
-    # Post-generation verification loop
-    for attempt in range(1, MAX_VERIFY_RETRIES + 1):
-        violations = verify_section(content, all_keywords, L, allowed_text=f"{topic} {section}")
-        if violations is None:
-            log.info(L["log_messages"]["log_verify_ok"].format(section=section))
-            break
+    # Une seule réécriture si trop de noms reviennent ; on garde la meilleure version
+    subject = " ".join([topic, section, *other_sections])
+    repeated = repeated_names(content, previous_texts, subject)
+    if len(repeated) <= MAX_REPEATED_NAMES:
+        log.info(L["log_messages"]["log_verify_ok"].format(section=section))
+        return content
 
-        violations_str = ", ".join(violations)
-        log.warning(L["log_messages"]["log_verify_fail"].format(
-            section=section, violations=violations_str
-        ))
+    violations_str = ", ".join(repeated)
+    log.warning(L["log_messages"]["log_verify_fail"].format(section=section, violations=violations_str))
+    regen_prompt = L["prompts"]["section_regenerate"].format(**base_prompt_kwargs, violations=violations_str)
+    raw = call_llm(regen_prompt, system_prompt, temperature=1.0)
+    rewritten = extract_tag(raw, "P") or clean_text(raw)
 
-        if attempt == MAX_VERIFY_RETRIES:
-            log.error(f"Section '{section}' still violating after {MAX_VERIFY_RETRIES} attempts — using last version anyway.")
-            break  # ou lever une exception selon ta tolérance
-
-        regen_prompt = L["prompts"]["section_regenerate"].format(
-            **base_prompt_kwargs,
-            violations=violations_str
-        )
-        raw = call_llm(regen_prompt, system_prompt, temperature=1.0)
-        content = extract_tag(raw, "P") or clean_text(raw)
-
+    if len(repeated_names(rewritten, previous_texts, subject)) < len(repeated):
+        return rewritten
     return content
 
 
@@ -515,7 +490,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
         other_sections = outline.copy()
         other_sections.remove(section)
         log.info(msgs["generating_section"].format(i=i + 1, total=len(outline), section=section))
-        text = generate_section(topic, section, processed_sections, other_sections, L, system_prompt)
+        text = generate_section(topic, section, processed_sections, sections[1:], other_sections, L, system_prompt)
         sections.append(text)
         points = resume_section(text, L)
         processed_sections.append(points)
