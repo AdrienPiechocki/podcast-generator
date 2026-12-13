@@ -184,8 +184,9 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "") -> s
 
     # Le titre complet est souvent trop précis : on se rabat sur ce qui précède les deux-points,
     # puis sur le thème de départ
-    candidates = (query, query.split(":")[0], fallback)
-    queries = dict.fromkeys(f"{q.strip()} {year}".strip() for q in candidates if q.strip())
+    # et en dernier recours les mêmes sans l'année
+    candidates = [q.strip() for q in (query, query.split(":")[0], fallback) if q.strip()]
+    queries = dict.fromkeys([*(f"{q} {year}".strip() for q in candidates), *candidates])
 
     for search_query in queries:
         for r in search_web(search_query):
@@ -217,8 +218,8 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "") -> s
 # ---------------------------
 # 🔧 LLM utilities
 # ---------------------------
-# Créativité élevée pour proposer des titres variés
-TOPIC_OPTIONS = {"temperature": 1.2, "top_k": 0}
+# Assez de variété entre les titres, sans partir dans l'abstrait
+TOPIC_OPTIONS = {"temperature": 0.9, "top_k": 50}
 
 class GenerationError(Exception):
     """La génération a échoué : aucun fichier ne doit être produit."""
@@ -322,7 +323,7 @@ def generate_topic(L: dict, history: dict) -> tuple[str, Optional[str]]:
     if seed_topic in history["recent_titles"]:
         avoid = L["prompts"]["avoid_topic"].format(avoid=history["recent_titles"][seed_topic])
     topics_str = "\n".join(f"[T]{t}[/T]" for t in titles)
-    chosen = call_llm(L["prompts"]["topic_choice"].format(topics=topics_str, avoid=avoid), temperature=0.2)
+    chosen = call_llm(L["prompts"]["topic_choice"].format(topics=topics_str, avoid=avoid, theme=seed_topic), temperature=0.2)
 
     title = "" if "[REGENERATE]" in chosen else clean_title(chosen)
     return title or random.choice(titles), seed_topic
