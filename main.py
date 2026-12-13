@@ -293,9 +293,9 @@ def _pick_fresh_topic(L: dict, history: dict) -> str:
     return random.choice(fresh or L["topics"])
 
 
-def generate_topic(L: dict, history: dict) -> tuple[str, Optional[str]]:
+def generate_topic(L: dict, history: dict, theme: Optional[str] = None) -> tuple[str, Optional[str]]:
     """Retourne (titre, thème de départ). Le thème vaut None pour le titre de secours."""
-    seed_topic = _pick_fresh_topic(L, history)
+    seed_topic = theme or _pick_fresh_topic(L, history)
     log.info(f"🎲 Topic seed: {seed_topic}")
 
     locale = L.get("locale", "en_US")
@@ -583,6 +583,7 @@ async def generate_audio_and_subs(text, voice, audio_path, srt_path):
 def create_podcast(
     topic: Optional[str] = None,
     lang: Optional[str] = None,
+    theme: Optional[str] = None,
 ):
     available = scan_languages()
 
@@ -607,7 +608,7 @@ def create_podcast(
 
     try:
         if not topic:
-            topic, seed_topic = generate_topic(L, history)
+            topic, seed_topic = generate_topic(L, history, theme)
 
         log.info(f"\n🎯 Topic: {topic}\n")
         log.info(msgs["generating_content"])
@@ -664,6 +665,8 @@ if __name__ == "__main__":
 
     lang_arg,  args = _pop_arg(args, "--lang")
 
+    theme_arg, args = _pop_arg(args, "--theme")
+
     if lang_arg:
         lang_arg = lang_arg.lower()
 
@@ -671,7 +674,7 @@ if __name__ == "__main__":
         leftover = " ".join(args)
 
     try:
-        create_podcast(topic=(leftover if args else None), lang=lang_arg)
+        create_podcast(topic=(leftover if args else None), lang=lang_arg, theme=theme_arg)
     except Exception:
         log.exception("Échec de la génération du podcast")
         sys.exit(1)
