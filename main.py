@@ -9,6 +9,8 @@ import logging
 import sys
 from dataclasses import dataclass, field
 from typing import Optional
+from urllib.parse import urlparse
+import trafilatura
 from ddgs import DDGS
 from datetime import datetime
 from babel.dates import format_date
@@ -27,6 +29,9 @@ for name, lgr in logging.Logger.manager.loggerDict.items():
         lgr.setLevel(logging.WARNING)
         lgr.propagate = False
 log = logging.getLogger(__name__)
+for name in list(logging.Logger.manager.loggerDict):
+    if name.split(".")[0] in ("trafilatura", "htmldate", "justext"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
 
 @contextmanager  
 def suppress_all_output():
@@ -46,14 +51,18 @@ def suppress_all_output():
 # ---------------------------
 # ⚙️ Config
 # ---------------------------
-MODEL = "gemma3n"
+MODEL = os.getenv("PODCAST_MODEL", "gemma3n")
+# Le modèle reste chargé pendant toute la génération, puis on applique cette valeur.
+# "0" = déchargement immédiat.
+KEEP_ALIVE = os.getenv("PODCAST_KEEP_ALIVE", "0")
+SESSION_KEEP_ALIVE = "10m"
+NUM_CTX = 8192
 MAX_RETRIES = 3
 LANG_DIR = os.path.join(os.path.dirname(__file__), "lang")
 HISTORY_SIZE = 10
 HISTORY_FILE = os.path.join(os.path.dirname(__file__), ".podcast_history.json")
 TITLES_PER_GENERATION = 5
-MAX_TOPIC_RETRIES = 10
-MAX_VERIFY_RETRIES = 5
+MAX_VERIFY_RETRIES = 2
 now = datetime.now()
 
 # ---------------------------
@@ -142,133 +151,124 @@ def save_history(history: dict) -> None:
         json.dump({"recent_topics": recent, "recent_titles": titles}, f, ensure_ascii=False, indent=2)
 
 # ---------------------------
-# 🔧 LLM utilities
+# 🔍 Web context
 # ---------------------------
-TRUNCATION_PATTERN = re.compile(
-    r'(,\s*$'                          # virgule finale
-    r'|\b(parce|lorsque|because|when)\s*$'   # conjonctions de subordination incomplètes
-    r'|\b(et|ou|and|or|but)\s*$'      # coordonnants en toute fin (sans ponctuation)
-    r')',
-    re.IGNORECASE
-)
+MAX_SOURCES = 3
+MAX_SOURCE_CHARS = 2000
+NOISE_DOMAINS = ("pinterest", "reddit", "quora", "forum", "amazon", "ebay", "youtube")
+NO_WEB_DATA = "Pas de données web récentes disponibles."
 
-MAX_CONTEXT_CHARS = 3000  # à ajuster selon ton modèle
-NOISE_DOMAINS = {"pinterest", "reddit", "quora", "forum", "amazon", "ebay"}
+def fetch_article(url: str) -> str:
+    """Texte principal d'une page, ou chaîne vide si elle est illisible."""
+    try:
+        html = trafilatura.fetch_url(url)
+        return (trafilatura.extract(html) or "") if html else ""
+    except Exception as e:
+        log.debug(f"Lecture impossible de {url} : {e}")
+        return ""
 
-def get_web_context(query: str, current_date: str = "") -> str:
-    context_parts = []
-    seen_bodies = set()
-    total_chars = 0
-
-    # Requête plus ciblée : on évite de coller la date brute
-    search_query = query if not current_date else f"{query} {current_date.split()[-1]}"
-
+def search_web(query: str) -> list[dict]:
     try:
         with suppress_all_output():
             with DDGS() as ddgs:
-                results = list(ddgs.text(search_query, max_results=15))
-
-        for r in results:
-            href = r.get('href', '')
-            # Filtrer les domaines bruités
-            if any(noise in href for noise in NOISE_DOMAINS):
-                continue
-
-            body = r.get('body', '').strip()
-            if not body or len(body) < 80:  # ignorer les snippets trop courts
-                continue
-
-            # Déduplication floue : ignorer si les 60 premiers chars sont identiques
-            fingerprint = body[:60].lower()
-            if fingerprint in seen_bodies:
-                continue
-            seen_bodies.add(fingerprint)
-
-            chunk = f"Titre: {r['title']}\nSource: {href}\n{body}\n"
-
-            # Stopper quand on atteint la limite
-            if total_chars + len(chunk) > MAX_CONTEXT_CHARS:
-                break
-
-            context_parts.append(chunk)
-            total_chars += len(chunk)
-
-        return "\n".join(context_parts) if context_parts else "Pas de données web récentes disponibles."
-
+                return list(ddgs.text(query, max_results=10))
     except Exception as e:
-        log.warning(f"Recherche web échouée : {e}")
-        return "Pas de données web récentes disponibles."
+        log.warning(f"Recherche web échouée pour « {query} » : {e}")
+        return []
 
-DIVERSITY_PROFILES = [
-    {"temperature": 0.7, "top_k": 20},   # précis, peu de variance
-    {"temperature": 0.9, "top_k": 50},   # équilibré
-    {"temperature": 1.1, "top_k": 80},   # créatif
-    {"temperature": 1.2, "top_k": 0},    # très libre
-    {"temperature": 1.3, "top_k": 0},    # maximal
-]
+def get_web_context(query: str, current_date: str = "", fallback: str = "") -> str:
+    context_parts = []
+    seen = set()
+    year = current_date.split()[-1] if current_date else ""
 
-def call_llm(prompt: str, system_prompt: Optional[str] = None, temperature: float = 1.0, max_tokens: int = 1024, extra_options=None) -> Optional[str]:
-    current_max_tokens = max_tokens
+    # Le titre complet est souvent trop précis : on se rabat sur ce qui précède les deux-points,
+    # puis sur le thème de départ
+    candidates = (query, query.split(":")[0], fallback)
+    queries = dict.fromkeys(f"{q.strip()} {year}".strip() for q in candidates if q.strip())
 
-    options = {
-        "temperature": temperature,
-        "top_p": 0.95,
-        "repeat_penalty": 1.2,
-        "num_predict": current_max_tokens,
-    }
-    if extra_options:
-        options.update(extra_options)
-    
+    for search_query in queries:
+        for r in search_web(search_query):
+            if len(context_parts) >= MAX_SOURCES:
+                break
+            href = r.get('href', '')
+            parsed = urlparse(href)
+            if (href in seen or parsed.scheme not in ("http", "https")
+                    or any(noise in parsed.netloc for noise in NOISE_DOMAINS)):
+                continue
+            seen.add(href)
+
+            # L'article complet, à défaut l'extrait du moteur de recherche
+            text = (fetch_article(href) or r.get('body', '')).strip()[:MAX_SOURCE_CHARS]
+            if len(text) < 80 or text[:60].lower() in seen:
+                continue
+            seen.add(text[:60].lower())
+            context_parts.append(f"Titre: {r.get('title', '')}\nSource: {href}\n{text}\n")
+
+        if len(context_parts) >= MAX_SOURCES:
+            break
+
+    if context_parts:
+        log.info(f"Sources web retenues : {len(context_parts)}")
+    else:
+        log.warning("Aucune source web : le podcast repose sur les seules connaissances du modèle")
+    return "\n".join(context_parts) if context_parts else NO_WEB_DATA
+
+# ---------------------------
+# 🔧 LLM utilities
+# ---------------------------
+# Créativité élevée pour proposer des titres variés
+TOPIC_OPTIONS = {"temperature": 1.2, "top_k": 0}
+
+class GenerationError(Exception):
+    """La génération a échoué : aucun fichier ne doit être produit."""
+
+def trim_to_sentence(text: str) -> str:
+    """Coupe un texte tronqué après sa dernière phrase complète."""
+    end = max(text.rfind(c) for c in ".!?…")
+    return text[:end + 1] if end > 0 else text
+
+def call_llm(prompt: str, system_prompt: Optional[str] = None, temperature: float = 1.0, max_tokens: int = 1024, extra_options=None) -> str:
+    """Appelle Ollama. Lève GenerationError si aucune réponse n'est obtenue."""
+    messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
+    messages.append({"role": "user", "content": prompt})
+    budget = max_tokens
+    truncated = ""
+
     for attempt in range(1, MAX_RETRIES + 1):
+        options = {
+            "temperature": temperature,
+            "top_p": 0.95,
+            "repeat_penalty": 1.2,
+            "num_predict": budget,
+            "num_ctx": NUM_CTX,
+            **(extra_options or {}),
+        }
         try:
-            if system_prompt:
-                response = ollama.chat(
-                    model=MODEL,
-                    messages=[{"role": "system", "content": system_prompt},{"role": "user", "content": prompt}],
-                    options=options
-                )
-            else:
-                response = ollama.chat(
-                    model=MODEL,
-                    messages=[{"role": "user", "content": prompt}],
-                    options={
-                        "temperature": temperature,
-                        "top_p": 0.95,
-                        "repeat_penalty": 1.2,
-                        "num_predict": current_max_tokens,
-                    }
-                )
+            response = ollama.chat(model=MODEL, messages=messages, options=options,
+                                   keep_alive=SESSION_KEEP_ALIVE)
             content = response["message"]["content"].strip()
             if not content:
                 raise ValueError("Empty response from model")
-
-            last_line = content.split("\n")[-1].strip()
-
-            # Only flag truncation on unambiguous dangling conjunctions/commas
-            dangling = TRUNCATION_PATTERN.search(last_line)
-
-            # Only flag missing closing tag if the response contains opening tags
-            has_opening_tag = bool(re.search(r'\[P\]', content))
-            last_open = content.rfind('[P]')
-            closing_tag_missing = has_opening_tag and '[/P]' not in content[last_open:]
-
-            if dangling or closing_tag_missing:
-                log.warning(
-                    f"Response likely truncated (attempt {attempt}, "
-                    f"max_tokens={current_max_tokens}) | "
-                    f"dangling={bool(dangling)} closing_missing={closing_tag_missing} | "
-                    f"last_line={last_line!r}"
-                )
-                current_max_tokens *= 2
-                continue
-
-            return content
-
         except Exception as e:
             log.warning(f"Attempt {attempt}/{MAX_RETRIES} failed: {e}")
+            continue
 
-    log.error("All attempts failed.")
-    return None
+        if response.get("done_reason") != "length":
+            return content
+
+        log.warning(f"Réponse tronquée à {budget} tokens (essai {attempt}/{MAX_RETRIES})")
+        truncated = content
+        budget *= 2
+
+    if truncated:
+        return trim_to_sentence(truncated)
+    raise GenerationError("Aucune réponse du modèle après plusieurs tentatives")
+
+def unload_model() -> None:
+    try:
+        ollama.generate(model=MODEL, keep_alive=KEEP_ALIVE)
+    except Exception as e:
+        log.warning(f"Déchargement du modèle impossible : {e}")
 
 def extract_tag(text: str, tag: str) -> Optional[str]:
     """Extract content between [TAG]...[/TAG], tolerant of typos in the closing tag."""
@@ -287,21 +287,12 @@ def extract_tag_list(text: str, tag: str) -> list[str]:
 # ---------------------------
 
 def _pick_fresh_topic(L: dict, history: dict) -> str:
-    topics = L["topics"]
-    used_seeds = set(history["recent_topics"])
-
-    for _ in range(MAX_TOPIC_RETRIES):
-        candidate = random.choice(topics)
-        if candidate not in used_seeds:
-            return candidate
-
-    log.warning("Could not find a fresh topic seed, picking randomly.")
-    return random.choice(topics)
+    fresh = [t for t in L["topics"] if t not in history["recent_topics"]]
+    return random.choice(fresh or L["topics"])
 
 
-def generate_topic(L: dict, history: Optional[list[str]] = None) -> str:
-    history = history or {"recent_topics": [], "recent_titles": {}}
-
+def generate_topic(L: dict, history: dict) -> tuple[str, Optional[str]]:
+    """Retourne (titre, thème de départ). Le thème vaut None pour le titre de secours."""
     seed_topic = _pick_fresh_topic(L, history)
     log.info(f"🎲 Topic seed: {seed_topic}")
 
@@ -309,54 +300,38 @@ def generate_topic(L: dict, history: Optional[list[str]] = None) -> str:
     date = format_date(now, format='yyyy', locale=locale)
     system_prompt = L["prompts"]["system_date"].format(date=date)
 
-    # Generate one title per angle, then pick the best
-    angles = L.get("angles", [])
-    if not angles:
-        angles = ["général"]
+    angles = L.get("angles") or ["général"]
     selected_angles = random.sample(angles, min(TITLES_PER_GENERATION, len(angles)))
-
-    titles = []
-    for i, angle in enumerate(selected_angles):
-        profile = DIVERSITY_PROFILES[-2]
-        seed = random.randint(0, 100000)
-        prompt = L["prompts"]["topic_generation"].format(
-            seed=seed, topic=seed_topic, angle=angle
-        )
-        raw = call_llm(prompt, system_prompt, extra_options=profile)
-        if not raw:
-            continue
-        extracted = extract_tag_list(raw, "T")
-        for t in extracted:
-            cleaned = clean_title(t)
-            if cleaned:
-                titles.append(cleaned)
-                break  # one per angle
+    prompt = L["prompts"]["topic_generation"].format(
+        seed=random.randint(0, 100000),
+        topic=seed_topic,
+        angles="\n".join(f"- {a}" for a in selected_angles),
+        count=len(selected_angles),
+    )
+    raw = call_llm(prompt, system_prompt, extra_options=TOPIC_OPTIONS)
+    titles = [t for t in (clean_title(t) for t in extract_tag_list(raw, "T")) if t]
 
     if not titles:
-        return L["fallback"]["topic"]
-
+        return L["fallback"]["topic"], None
     if len(titles) == 1:
-        return titles[0]
+        return titles[0], seed_topic
 
     # Let the LLM pick the most original one
-    topics_str = "\n".join(f"[T]{t}[/T]" for t in titles)
     avoid = ""
-    if seed_topic in history["recent_titles"].keys():
+    if seed_topic in history["recent_titles"]:
         avoid = L["prompts"]["avoid_topic"].format(avoid=history["recent_titles"][seed_topic])
-    choice_prompt = L["prompts"]["topic_choice"].format(topics=topics_str, avoid=avoid)
-    chosen = call_llm(choice_prompt, temperature=0.2)
-    
-    if not chosen or "[REGENERATE]" in chosen:
-        return random.choice(titles)
+    topics_str = "\n".join(f"[T]{t}[/T]" for t in titles)
+    chosen = call_llm(L["prompts"]["topic_choice"].format(topics=topics_str, avoid=avoid), temperature=0.2)
 
-    cleaned = clean_title(chosen.strip())
-    chosen_title = cleaned if cleaned else random.choice(titles)
+    title = "" if "[REGENERATE]" in chosen else clean_title(chosen)
+    return title or random.choice(titles), seed_topic
 
-    updated_recent = (history["recent_topics"] + [seed_topic])[-HISTORY_SIZE:]
-    updated_titles = {**history["recent_titles"], seed_topic: chosen_title}
-    save_history({"recent_topics": updated_recent, "recent_titles": updated_titles})
 
-    return chosen_title
+def remember_topic(history: dict, seed_topic: str, title: str) -> None:
+    save_history({
+        "recent_topics": history["recent_topics"] + [seed_topic],
+        "recent_titles": {**history["recent_titles"], seed_topic: title},
+    })
 
 
 # ---------------------------
@@ -366,30 +341,17 @@ def generate_outline(topic: str, L: dict, system_prompt: str) -> list[str]:
     prompt = L["prompts"]["outline_generation"].format(topic=topic)
 
     raw = call_llm(prompt, system_prompt, temperature=1.0)
-    if not raw:
-        log.warning("LLM returned nothing for outline, using default.")
-        return L["fallback"]["outline"]
 
     sections = extract_tag_list(raw, "P")
-    if not sections:
-        log.warning("Outline tag extraction failed (fallback active)")
-        lines = [l.strip() for l in raw.split("\n") if l.strip()]
-        sections = []
-        for line in lines:
-            m = re.match(r'\[P\](.+?)(?:\[/?|</)P\]?', line, re.IGNORECASE)
-            if m:
-                sections.append(m.group(1).strip())
-                continue
-            m = re.match(r'^(.+?)(?:\[/?|</)P\]?\s*$', line, re.IGNORECASE)
-            if m and len(m.group(1)) > 3:
-                sections.append(m.group(1).strip())
-                continue
+    if len(sections) < 2:
+        # Balises mal fermées : on garde toute ligne qui en porte une
+        sections = [l.strip() for l in raw.splitlines() if re.search(r'\[/?P\]?', l, re.IGNORECASE)]
 
     sections = [re.sub(r'</?\w+>|\[/?\w+\]?', '', s).strip() for s in sections]
     sections = [s.split("\n")[0][:60] for s in sections if s.strip()]
 
     if len(sections) < 2:
-        log.warning("Outline too short, using default.")
+        log.warning(f"Outline too short, using default. Réponse du modèle : {raw[:300]!r}")
         sections = L["fallback"]["outline"]
 
     return sections[:6]
@@ -416,19 +378,20 @@ GENERIC_WORDS = {
     "models", "analysis", "context", "approach", "impact", "data",
 }
 
-def filter_keywords(raw_keywords: str) -> str:
-    """Remove generic/short keywords from the blocklist before sending to verifier."""
-    lines = [l.strip().lstrip("- ") for l in raw_keywords.splitlines() if l.strip()]
+def filter_keywords(raw_keywords: str, allowed_text: str = "") -> str:
+    """Remove generic/short keywords, and the words of the subject itself, from the blocklist."""
+    allowed = allowed_text.lower()
+    lines = [l.strip().lstrip("- ") for l in re.split(r"[\n,;]", raw_keywords) if l.strip()]
     filtered = [
         l for l in lines
-        if len(l) >= MIN_KW_LEN and l.lower() not in GENERIC_WORDS
+        if len(l) >= MIN_KW_LEN and l.lower() not in GENERIC_WORDS and l.lower() not in allowed
     ]
     return "\n".join(f"- {l}" for l in filtered)
 
 
-def verify_section(text: str, forbidden_keywords: str, L: dict) -> Optional[list[str]]:
+def verify_section(text: str, forbidden_keywords: str, L: dict, allowed_text: str = "") -> Optional[list[str]]:
     """Check if text uses any forbidden keywords. Returns list of violations or None if OK."""
-    filtered = filter_keywords(forbidden_keywords)
+    filtered = filter_keywords(forbidden_keywords, allowed_text)
     if not filtered.strip():
         return None
 
@@ -437,9 +400,6 @@ def verify_section(text: str, forbidden_keywords: str, L: dict) -> Optional[list
         text=text
     )
     raw = call_llm(prompt, temperature=0.0, max_tokens=128)
-    if not raw:
-        return None
-
     if "[OK]" in raw.upper():
         return None
 
@@ -472,14 +432,11 @@ def generate_section(topic: str, section: str, previous_sections: list[dict], ot
 
     prompt = L["prompts"]["section_generation"].format(**base_prompt_kwargs)
     raw = call_llm(prompt, system_prompt, temperature=0.8)
-    if not raw:
-        return L["fallback"]["section_unavailable"].format(section=section)
-
     content = extract_tag(raw, "P") or clean_text(raw)
 
     # Post-generation verification loop
     for attempt in range(1, MAX_VERIFY_RETRIES + 1):
-        violations = verify_section(content, all_keywords, L)
+        violations = verify_section(content, all_keywords, L, allowed_text=f"{topic} {section}")
         if violations is None:
             log.info(L["log_messages"]["log_verify_ok"].format(section=section))
             break
@@ -498,8 +455,6 @@ def generate_section(topic: str, section: str, previous_sections: list[dict], ot
             violations=violations_str
         )
         raw = call_llm(regen_prompt, system_prompt, temperature=1.0)
-        if not raw:
-            break
         content = extract_tag(raw, "P") or clean_text(raw)
 
     return content
@@ -514,10 +469,6 @@ def generate_intro(topic: str, outline: list[str], L: dict, system_prompt: str) 
     )
 
     raw = call_llm(prompt, system_prompt, temperature=0.8)
-    if not raw:
-        log.warning("LLM returned nothing for intro, using fallback.")
-        return L["fallback"]["intro"].format(topic=topic)
-
     content = extract_tag(raw, "I")
     return content if content else clean_text(raw)
 
@@ -533,22 +484,18 @@ def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, sys
     )
 
     raw = call_llm(prompt, system_prompt, temperature=0.8)
-    if not raw:
-        log.warning("LLM returned nothing for conclusion, using fallback.")
-        return L["fallback"]["conclusion"].format(topic=topic)
-
     content = extract_tag(raw, "C")
     return content if content else clean_text(raw)
 
 # ---------------------------
 # 🧠 Main pipeline
 # ---------------------------
-def generate_full_content(topic: str, L: dict) -> str:
+def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
     msgs = L["log_messages"]
 
     locale = L.get("locale", "en_US")
     date = format_date(now, format='MMMM yyyy', locale=locale).capitalize()
-    web_data = get_web_context(topic, current_date=date)
+    web_data = get_web_context(topic, current_date=date, fallback=seed_topic)
     system_date=L["prompts"]["system_date"].format(date=date)
     system_data=L["prompts"]["system_data"].format(context=web_data)
     system_prompt = system_date + system_data
@@ -593,8 +540,13 @@ def clean_text(text: str) -> str:
     text = re.sub(r'\033\[[0-9;]*m', '', text) # Codes couleur ANSI
     
     # 3. Suppression des indications sonores (musique, bruits)
-    pattern_noise = r'[\(\[][^\]\)]*?(musique|bruit|son|ambiance|jingle|music|noise|sound|ambient)[^\]\)]*?[\)\]]'
-    text = re.sub(pattern_noise, '', text, flags=re.IGNORECASE)
+    # Seulement si la parenthèse commence ou finit par une indication sonore
+    cue = r"(?:musique|jingle|bruits?|ambiance|music|noise|ambient)"
+    start = rf"\s*(?:{cue}\b|son d[e'’]|sounds? of\b)[^\]\)\n]*"
+    end = rf"[^\]\)\n]{{0,30}}\b{cue}\s*"
+    text = re.sub(rf"[\(\[](?:{start}|{end})[\)\]]", '', text, flags=re.IGNORECASE)
+    # Balises HTML éventuellement recopiées depuis les sources web
+    text = re.sub(r'</?[a-zA-Z][^>]*>', '', text)
     
     # 4. GESTION DES ESPACES ET SAUTS DE LIGNE (Optimisée)
     # Remplace les tabulations et espaces multiples par un seul espace
@@ -618,14 +570,12 @@ def clean_title(title: str) -> str:
     return title.strip()
 
 def resume_section(text: str, L: dict) -> dict:
-    """Extract ideas and concrete keywords/titles from a section, returned as a dict."""
-    ideas_prompt = L["prompts"]["resume_section_ideas"].format(text=text)
-    keywords_prompt = L["prompts"]["resume_section_keywords"].format(text=text)
+    """Extract ideas and concrete keywords/titles from a section, in a single call."""
+    raw = call_llm(L["prompts"]["resume_section"].format(text=text), temperature=0.2)
+    ideas = extract_tag(raw, "IDEAS")
+    keywords = extract_tag(raw, "TERMS")
 
-    ideas = clean_text(call_llm(ideas_prompt, temperature=0.2) or "")
-    keywords = clean_text(call_llm(keywords_prompt, temperature=0.2) or "")
-
-    return {"ideas": ideas, "keywords": keywords}
+    return {"ideas": clean_text(ideas if ideas is not None else raw), "keywords": clean_text(keywords or "")}
 
 # ---------------------------
 # 🔊 Generate TTS
@@ -677,29 +627,46 @@ def create_podcast(
     log.info(msgs["language_selected"])
 
     history = load_history()
-    if history["recent_topics"]:
-        log.debug(f"📋 Recent topics to avoid: {history['recent_topics']}")
+    seed_topic = None
 
-    if not topic:
-        topic = generate_topic(L, history=history)
+    try:
+        if not topic:
+            topic, seed_topic = generate_topic(L, history)
 
-    log.info(f"\n🎯 Topic: {topic}\n")
-    log.info(msgs["generating_content"])
-    raw_content = generate_full_content(topic, L)
-    content = clean_text(raw_content)
+        log.info(f"\n🎯 Topic: {topic}\n")
+        log.info(msgs["generating_content"])
+        content = clean_text(generate_full_content(topic, L, seed_topic or ""))
+    finally:
+        # Libère la mémoire avant la synthèse vocale, même en cas d'échec
+        unload_model()
 
     output_dir = "/app/output" if os.path.isdir("/app/output") else "."
     text_file = os.path.join(output_dir, "podcast_text.txt")
 
-    with open(text_file, "w", encoding="utf-8") as f:
-        f.write(f"LANG: {lang.upper()}\nTOPIC: {topic}\n\n{content}")
-
-    log.info(msgs["text_saved"].format(path=text_file))
-    log.info(msgs["generating_audio"])
-
     audio_path = os.path.join(output_dir, "podcast.wav")
     srt_path = os.path.join(output_dir, "podcast.vtt")
-    asyncio.run(generate_audio_and_subs(content, L["voice_model"], audio_path, srt_path))
+    tmp_text, tmp_audio, tmp_srt = (os.path.join(output_dir, f"podcast.tmp.{ext}") for ext in ("txt", "wav", "vtt"))
+
+    try:
+        with open(tmp_text, "w", encoding="utf-8") as f:
+            f.write(f"LANG: {lang.upper()}\nTOPIC: {topic}\n\n{content}")
+
+        log.info(msgs["generating_audio"])
+        asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt))
+
+        # Le .wav en dernier : sa présence signale que tout est prêt
+        os.replace(tmp_text, text_file)
+        os.replace(tmp_srt, srt_path)
+        os.replace(tmp_audio, audio_path)
+    finally:
+        for path in (tmp_text, tmp_audio, tmp_srt):
+            if os.path.exists(path):
+                os.remove(path)
+
+    if seed_topic:
+        remember_topic(history, seed_topic, topic)
+
+    log.info(msgs["text_saved"].format(path=text_file))
     log.info(msgs["podcast_done"].format(path=audio_path))
 
 # ---------------------------
@@ -727,4 +694,8 @@ if __name__ == "__main__":
     if args:
         leftover = " ".join(args)
 
-    create_podcast(topic=(leftover if args else None), lang=lang_arg)
+    try:
+        create_podcast(topic=(leftover if args else None), lang=lang_arg)
+    except Exception:
+        log.exception("Échec de la génération du podcast")
+        sys.exit(1)

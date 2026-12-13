@@ -8,7 +8,7 @@ Automatic technical podcast generator in French and English. The script picks a 
 
 1. **Topic generation** — a topic is picked randomly from a pool of topics, then AI generates a unique title to be used.
 2. **Outline** — the LLM generates a plan with 4 to 6 distinct sections
-3. **Writing** — intro, sections, and conclusion are written sequentially; each section is aware of what was already covered to avoid repetition
+3. **Writing** — the model is given the text of up to three web articles; intro, sections, and conclusion are written sequentially; each section is aware of what was already covered to avoid repetition
 4. **Text-to-speech** — the script is converted to `.wav` by `edge-tts` using one of the available voices for the selected language
 5. **Output** — the raw text is always saved to `podcast_text.txt`, audio to `podcast.wav`
 
@@ -106,6 +106,7 @@ run.bat --lang en "Containerization in critical environments"
 |------|---------|
 | `podcast_text.txt` | Full podcast script |
 | `podcast.wav` | Synthesized audio |
+| `podcast.vtt` | Subtitles |
 
 ---
 
@@ -130,10 +131,14 @@ run.bat --lang en "Containerization in critical environments"
 
 ## Configuration
 
-The following parameters can be adjusted in `main.py`:
+| Environment variable | Default | Role |
+|----------|---------|------|
+| `PODCAST_MODEL` | `gemma3n` | Ollama model |
+| `PODCAST_KEEP_ALIVE` | `0` | How long the model stays loaded once the script is written (`0` = unloaded immediately) |
 
-- **`MODEL`** — Ollama model used (default: `gemma3n`)
-- **`MAX_RETRIES`** — number of retries on LLM failure (default: `3`)
+`MAX_RETRIES` (retries on LLM failure, default `3`) can be adjusted in `main.py`.
+
+If generation fails, the script exits with a non-zero code and writes no output file.
 
 Everything else — topics, prompts, style, voice model — lives in the language files under `lang/`.
 
@@ -159,7 +164,7 @@ Languages are defined as JSON files in the `lang/` folder. Any `.json` file plac
    | `topics` | List of technical domains the LLM can pick from |
    | `target_style` | Tone and style instructions passed to the LLM for every section |
    | `voice_model` | voice model for this language |
-   | `fallback` | Default values used when the LLM returns nothing (see below) |
+   | `fallback` | Default title and outline used when the model's answer cannot be parsed |
    | `prompts` | All LLM prompt templates (see below) |
    | `log_messages` | Console messages displayed during generation |
 
@@ -195,7 +200,7 @@ If the model is not yet downloaded: `ollama pull gemma3n`.
 
 ### LLM response truncated
 
-The script automatically detects truncations and retries with a doubled token budget. If the issue persists, increase `max_tokens` in the `call_llm()` calls in `main.py`.
+When Ollama reports that a response hit its token limit, the script retries with a doubled budget, then keeps the text up to its last complete sentence. If this happens often, increase `max_tokens` in the `call_llm()` calls in `main.py`.
 
 ### Python not found on Windows
 
