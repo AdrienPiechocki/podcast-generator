@@ -712,11 +712,18 @@ FIGURE = re.compile(
     r"|\b(?:two|three|four|five|ten|twelve|twenty|hundred|thousand)(?:fold| times)\b|\b(?:third|quarter|half|twice)\b",
     re.IGNORECASE)
 FIGURE_PASSAGES = 4
+# Un numéro de version ou un sigle n'est pas un chiffre à vérifier : « Windows 11 », « UTF-16 », « PER3 »
+NAME_NUMBER = re.compile(r"(?<=[\w,’'] )[A-Z][\w+]*(?: [A-Z]\w*)* \d+(?:\.\d+)*(?![\d%]|[.,]\d|\s?\d{3}|\s?(?:%|€|\$|millions?|milliards?|billions?|thousand))|\b[A-Za-z]+-?\d+\w*")
 
 def source_windows(sources: str) -> list[str]:
     """Découpe les sources en passages de trois phrases qui se recouvrent."""
     sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", sources) if s.strip()]
     return [" ".join(sentences[i:i + 3]) for i in range(0, len(sentences), 2)]
+
+def figure_in(disputed: str, sentence: str) -> bool:
+    """Le chiffre contesté figure-t-il dans la phrase ? En chiffres on compare les nombres, sinon le texte."""
+    values = numbers(disputed)
+    return bool(values & numbers(sentence)) if values else disputed.lower() in sentence.lower()
 
 def check_figures(content: str, sources: list[str], L: dict) -> list[tuple[str, str]]:
     """Phrases dont un chiffre n'est pas confirmé par les sources : (phrase, explication).
@@ -732,7 +739,8 @@ def check_figures(content: str, sources: list[str], L: dict) -> list[tuple[str, 
     for paragraph in content.split("\n\n"):
         sentences = SENTENCE_END.split(paragraph.strip())
         for i, sentence in enumerate(sentences):
-            if not FIGURE.search(sentence):
+            figured = NAME_NUMBER.sub("", sentence)
+            if not FIGURE.search(figured):
                 continue
             words, values = sentence_stems(sentence), numbers(sentence)
 
@@ -752,7 +760,12 @@ def check_figures(content: str, sources: list[str], L: dict) -> list[tuple[str, 
                 log.warning(f"Chiffre non vérifié ({e}) : {sentence}")
                 continue
             if re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE):
-                reason = re.sub(r"\s*\[(?:NON|NO)\]", "", answer, flags=re.IGNORECASE).strip()
+                # Le modèle juge parfois un chiffre du contexte : l'alerte ne concerne pas cette phrase
+                disputed = extract_tag(answer, "CHIFFRE") or extract_tag(answer, "FIGURE")
+                if disputed and not figure_in(disputed, figured):
+                    continue
+                # Les balises, et ce que le modèle met entre elles, ne sont pas une explication
+                reason = re.sub(r"\[([^\]/]{1,20})\][^\[]*\[/[^\]]{0,20}\]|\[[^\]]{0,20}\]", "", answer).strip()
                 log.warning(f"Chiffre à vérifier : {sentence}")
                 doubts.append((sentence, reason))
     return doubts
