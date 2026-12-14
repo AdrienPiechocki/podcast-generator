@@ -8,6 +8,8 @@ import random
 import logging
 import sys
 import time
+import math
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import urlparse
@@ -157,7 +159,14 @@ def save_history(history: dict) -> None:
 # 🔍 Web context
 # ---------------------------
 MAX_SOURCES = 3
-MAX_SOURCE_CHARS = 2500
+# Quand une partie compare plusieurs choses, chacune a sa recherche
+MAX_SUBJECTS = 3
+MAX_SOURCES_PER_SUBJECT = 2
+MAX_SOURCE_CHARS = 3500
+# Un long paragraphe ne doit pas évincer les autres parties de la page
+MAX_PARAGRAPH_CHARS = 600
+# Mots des questions qui ne disent rien du sujet
+FILLER_WORDS = "comment pourquoi quels quelles quelle etaient etait sont avec dans pour cette leurs entre rapport concretement exemple chaque deux plus"
 NOISE_DOMAINS = ("pinterest", "reddit", "quora", "forum", "amazon", "ebay", "youtube")
 NO_WEB_DATA = "Pas de données web récentes disponibles."
 # Les moteurs bloquent par moments les requêtes automatiques : on insiste un peu
@@ -168,10 +177,66 @@ def fetch_article(url: str) -> str:
     """Texte principal d'une page, ou chaîne vide si elle est illisible."""
     try:
         html = trafilatura.fetch_url(url)
-        return (trafilatura.extract(html) or "") if html else ""
+        # Le Markdown garde les niveaux d'intertitres
+        text = (trafilatura.extract(html, output_format="markdown") or "") if html else ""
+        return re.sub(r'(?m)^\\?\[modifier.*\n?|\*\*|</?su[bp]>', '', text)
     except Exception as e:
         log.debug(f"Lecture impossible de {url} : {e}")
         return ""
+
+def word_stems(text: str) -> set[str]:
+    """Début des mots significatifs, sans accents ni majuscules."""
+    plain = unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
+    return {word[:6] for word in re.findall(r"[a-z]{4,}", plain)}
+
+# Fin de page sans contenu utile
+APPENDIX = re.compile(r"références|voir aussi|bibliographie|liens externes|references|see also|external links", re.IGNORECASE)
+
+def relevant_excerpt(text: str, focus: str, limit: int = MAX_SOURCE_CHARS) -> str:
+    """Passages d'une page qui répondent le mieux à la recherche, dans l'ordre de la page.
+    Le début seul s'arrête souvent avant le sujet."""
+    if len(text) <= limit:
+        return text
+
+    # Chaque paragraphe avec ses intertitres, du plus général au plus précis
+    blocks, path = [], {}
+    for line in text.splitlines():
+        line = line.strip()
+        title = re.match(r"(#+)\s*(.*)", line)
+        if title:
+            level = len(title.group(1))
+            path = {k: v for k, v in path.items() if k < level} | {level: title.group(2)}
+        elif line and not APPENDIX.search(" ".join(path.values())):
+            blocks.append((" - ".join(v for k, v in sorted(path.items()) if k > 1), line))
+    if not blocks:
+        return text[:limit]
+
+    wanted = word_stems(focus) - word_stems(FILLER_WORDS)
+    titles = [word_stems(heading) for heading, _ in blocks]
+    stems = [title | word_stems(line) for title, (_, line) in zip(titles, blocks)]
+    # Un mot présent partout (le nom du sujet) compte moins qu'un mot rare
+    weights = {w: math.log(1 + len(blocks) / (1 + sum(w in s for s in stems))) for w in wanted}
+
+    def score(i: int) -> float:
+        # Un mot dans l'intertitre dit de quoi parle tout le paragraphe
+        found = sum(weights[w] for w in wanted & stems[i]) + 2 * sum(weights[w] for w in wanted & titles[i])
+        return found / math.sqrt(max(len(blocks[i][1]), 300))
+
+    # Le premier paragraphe situe la page ; puis le meilleur de chaque partie, puis le reste
+    ranked = sorted(range(1, len(blocks)), key=score, reverse=True)
+    best = {}
+    for i in ranked:
+        best.setdefault(blocks[i][0], i)
+    chosen, used = {}, 0
+    for i in dict.fromkeys([0, *best.values(), *ranked]):
+        heading, line = blocks[i]
+        if len(line) > MAX_PARAGRAPH_CHARS:
+            line = trim_to_sentence(line[:MAX_PARAGRAPH_CHARS])
+        part = f"{heading}\n{line}" if heading else line
+        if used + len(part) <= limit:
+            chosen[i] = part
+            used += len(part) + 1
+    return "\n".join(chosen[i] for i in sorted(chosen))
 
 def search_web(query: str) -> list[dict]:
     for attempt in range(1, SEARCH_ATTEMPTS + 1):
@@ -186,7 +251,7 @@ def search_web(query: str) -> list[dict]:
                 time.sleep(SEARCH_RETRY_DELAY * 2 ** (attempt - 1))
     return []
 
-def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA) -> str:
+def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA, max_sources: int = MAX_SOURCES, focus: str = "") -> str:
     context_parts = []
     seen = set()
     year = current_date.split()[-1] if current_date else ""
@@ -199,7 +264,7 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
 
     for search_query in queries:
         for r in search_web(search_query):
-            if len(context_parts) >= MAX_SOURCES:
+            if len(context_parts) >= max_sources:
                 break
             href = r.get('href', '')
             parsed = urlparse(href)
@@ -209,13 +274,13 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
             seen.add(href)
 
             # L'article complet, à défaut l'extrait du moteur de recherche
-            text = (fetch_article(href) or r.get('body', '')).strip()[:MAX_SOURCE_CHARS]
+            text = relevant_excerpt((fetch_article(href) or r.get('body', '')).strip(), f"{query} {focus}")
             if len(text) < 80 or text[:60].lower() in seen:
                 continue
             seen.add(text[:60].lower())
             context_parts.append(f"Titre: {r.get('title', '')}\nSource: {href}\n{text}\n")
 
-        if len(context_parts) >= MAX_SOURCES:
+        if len(context_parts) >= max_sources:
             break
 
     if context_parts:
@@ -223,6 +288,18 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
     else:
         log.warning(f"Aucune source web pour « {query} »")
     return "\n".join(context_parts) if context_parts else default
+
+def get_section_context(query: str, fallback: str, default: str, question: str = "") -> str:
+    """Documentation d'une partie. Les mots-clés séparés par « ; » donnent une recherche chacun,
+    pour que la chose la mieux référencée ne prenne pas toute la place."""
+    subjects = [q.strip() for q in query.split(";") if q.strip()][:MAX_SUBJECTS]
+    if len(subjects) > 1:
+        contexts = [get_web_context(q, default="", max_sources=MAX_SOURCES_PER_SUBJECT, focus=question)
+                    for q in subjects]
+        found = "\n".join(c for c in contexts if c)
+        if found:
+            return found
+    return get_web_context(" ".join(subjects), fallback=fallback, default=default, focus=question)
 
 # ---------------------------
 # 🔧 LLM utilities
@@ -365,7 +442,7 @@ def generate_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -
         question, _, query = line.partition("|")
         question = question.strip()[:160]
         if question:
-            outline.append((question, query.strip()[:100] or f"{topic} {question}"))
+            outline.append((question, query.strip()[:200] or f"{topic} {question}"))
 
     if len(outline) < 3:
         log.warning(f"Outline too short, using default. Réponse du modèle : {raw[:300]!r}")
@@ -509,7 +586,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
         # Chaque partie a sa propre documentation, à défaut celle du sujet
         # L'objectif de chaque partie est fixe, quelle que soit la question posée par le modèle
         role = L["roles"][i]
-        section_data = get_web_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data)
+        section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section)
         section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
         text = generate_section(topic, section, role["goal"], processed_sections, sections[1:], other_sections, L, section_prompt)
         sections.append(text)

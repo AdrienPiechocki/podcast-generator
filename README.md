@@ -8,7 +8,7 @@ Automatic technical podcast generator in French and English. The script picks a 
 
 1. **Topic generation** — a topic is picked randomly from a pool of topics, then AI generates a unique title to be used.
 2. **Outline** — the LLM generates a plan with 4 to 6 distinct sections
-3. **Writing** — the model is given the text of up to three web articles; intro, sections, and conclusion are written sequentially; each section is aware of what was already covered to avoid repetition
+3. **Writing** — the model is given the most relevant passages of a few web articles, searched separately for each thing a section compares; intro, sections, and conclusion are written sequentially; each section is aware of what was already covered to avoid repetition
 4. **Text-to-speech** — the script is converted to `.wav` by `edge-tts` using one of the available voices for the selected language
 5. **Output** — the raw text is always saved to `podcast_text.txt`, audio to `podcast.wav`
 
