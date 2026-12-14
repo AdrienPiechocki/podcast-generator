@@ -59,7 +59,8 @@ MODEL = os.getenv("PODCAST_MODEL", "gemma4")
 # "0" = déchargement immédiat.
 KEEP_ALIVE = os.getenv("PODCAST_KEEP_ALIVE", "0")
 SESSION_KEEP_ALIVE = "10m"
-NUM_CTX = 12288
+# Documentation et parties déjà écrites : au-delà de la fenêtre, Ollama coupe sans prévenir
+NUM_CTX = 16384
 MAX_RETRIES = 3
 LANG_DIR = os.path.join(os.path.dirname(__file__), "lang")
 HISTORY_SIZE = 10
@@ -487,16 +488,11 @@ def repeated_names(text: str, previous_texts: list[str], subject: str) -> list[s
     )
 
 
-def generate_section(topic: str, section: str, goal: str, previous_sections: list[dict], previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str) -> str:
+def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str) -> str:
+    # Le texte entier : un résumé ne dit pas quels termes ont déjà été expliqués
     already_covered = ""
-    all_keywords = ""
-    if previous_sections:
-        all_ideas = "\n".join(f"- {s['ideas']}" for s in previous_sections if s.get('ideas'))
-        all_keywords = "\n".join(f"- {kw}" for s in previous_sections for kw in s.get('keywords', '').splitlines() if kw.strip())
-        already_covered = L["prompts"]["already_covered_label"].format(
-            ideas=all_ideas,
-            keywords=all_keywords
-        )
+    if previous_texts:
+        already_covered = L["prompts"]["already_covered_label"].format(text="\n\n".join(previous_texts))
 
     base_prompt_kwargs = dict(
         topic=topic,
@@ -588,7 +584,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
         role = L["roles"][i]
         section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section)
         section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
-        text = generate_section(topic, section, role["goal"], processed_sections, sections[1:], other_sections, L, section_prompt)
+        text = generate_section(topic, section, role["goal"], sections[1:], other_sections, L, section_prompt)
         sections.append(text)
         points = resume_section(text, L)
         processed_sections.append(points)
