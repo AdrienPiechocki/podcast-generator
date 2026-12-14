@@ -12,12 +12,15 @@ import math
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlencode, urlparse
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 import trafilatura
 from ddgs import DDGS
 from datetime import datetime
 from babel.dates import format_date
 from contextlib import contextmanager
+from functools import lru_cache
 
 # ---------------------------
 # 🪵 Logging
@@ -164,6 +167,8 @@ MAX_SOURCES = 3
 MAX_SUBJECTS = 3
 MAX_SOURCES_PER_SUBJECT = 2
 MAX_SOURCE_CHARS = 3500
+# Wikimedia demande aux programmes de s'identifier
+USER_AGENT = "podcast-generator/1.0"
 # Un long paragraphe ne doit pas évincer les autres parties de la page
 MAX_PARAGRAPH_CHARS = 600
 # Mots des questions qui ne disent rien du sujet
@@ -239,6 +244,45 @@ def relevant_excerpt(text: str, focus: str, limit: int = MAX_SOURCE_CHARS) -> st
             used += len(part) + 1
     return "\n".join(chosen[i] for i in sorted(chosen))
 
+# Une même page sert à plusieurs parties : on ne la redemande pas
+@lru_cache(maxsize=128)
+def wiki_get(url: str) -> str:
+    for attempt in range(1, SEARCH_ATTEMPTS + 1):
+        try:
+            with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=10) as response:
+                return response.read().decode()
+        except HTTPError as e:
+            if e.code != 429 or attempt == SEARCH_ATTEMPTS:
+                raise
+            # Trop de requêtes : le serveur dit parfois combien attendre
+            wait = e.headers.get("Retry-After", "")
+            time.sleep(min(int(wait), 30) if wait.isdigit() else SEARCH_RETRY_DELAY * 2 ** (attempt - 1))
+
+def wiki_api(lang: str, **params) -> dict:
+    url = f"https://{lang}.wikipedia.org/w/api.php?" + urlencode({**params, "format": "json", "formatversion": 2})
+    return json.loads(wiki_get(url))["query"]
+
+def search_wikipedia(query: str, lang: str, seen: set) -> Optional[tuple[str, str, str]]:
+    """(titre, adresse, texte) du meilleur article pas encore retenu, ou None."""
+    # Les premiers mots-clés désignent le sujet
+    words = query.split(",")[0].split()
+    try:
+        # La recherche exige tous les mots : on en retire jusqu'à trouver
+        for count in dict.fromkeys(min(n, len(words)) for n in (len(words), 4, 3, 2)):
+            hits = wiki_api(lang, action="query", list="search", srsearch=" ".join(words[:count]), srlimit=3)["search"]
+            for hit in hits:
+                href = f"https://{lang}.wikipedia.org/wiki/{quote(hit['title'].replace(' ', '_'))}"
+                if unquote(href) in seen:
+                    continue
+                page = wiki_api(lang, action="query", prop="extracts", explaintext=1,
+                                exsectionformat="wiki", titles=hit["title"])["pages"][0]
+                # « == Titre == » devient un intertitre Markdown
+                text = re.sub(r'(?m)^(=+) *(.*?) *=+$', lambda m: "#" * len(m[1]) + " " + m[2], page.get("extract", ""))
+                return hit["title"], href, text
+    except Exception as e:
+        log.warning(f"Wikipédia injoignable pour « {query} » : {e}")
+    return None
+
 def search_web(query: str) -> list[dict]:
     for attempt in range(1, SEARCH_ATTEMPTS + 1):
         try:
@@ -252,7 +296,7 @@ def search_web(query: str) -> list[dict]:
                 time.sleep(SEARCH_RETRY_DELAY * 2 ** (attempt - 1))
     return []
 
-def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA, max_sources: int = MAX_SOURCES, focus: str = "") -> str:
+def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA, max_sources: int = MAX_SOURCES, focus: str = "", wiki_lang: str = "") -> str:
     context_parts = []
     seen = set()
     year = current_date.split()[-1] if current_date else ""
@@ -284,23 +328,32 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
         if len(context_parts) >= max_sources:
             break
 
+    # Les moteurs refusent parfois tout : Wikipédia prend le relais
+    if not context_parts and wiki_lang:
+        article = search_wikipedia(query, wiki_lang, seen)
+        if article:
+            title, href, text = article
+            text = relevant_excerpt(text.strip(), f"{query} {focus}")
+            if len(text) >= 80:
+                context_parts.append(f"Titre: {title}\nSource: {href}\n{text}\n")
+
     if context_parts:
         log.info(f"Sources web retenues : {len(context_parts)}")
     else:
         log.warning(f"Aucune source web pour « {query} »")
     return "\n".join(context_parts) if context_parts else default
 
-def get_section_context(query: str, fallback: str, default: str, question: str = "") -> str:
+def get_section_context(query: str, fallback: str, default: str, question: str = "", wiki_lang: str = "") -> str:
     """Documentation d'une partie. Les mots-clés séparés par « ; » donnent une recherche chacun,
     pour que la chose la mieux référencée ne prenne pas toute la place."""
     subjects = [q.strip() for q in query.split(";") if q.strip()][:MAX_SUBJECTS]
     if len(subjects) > 1:
-        contexts = [get_web_context(q, default="", max_sources=MAX_SOURCES_PER_SUBJECT, focus=question)
+        contexts = [get_web_context(q, default="", max_sources=MAX_SOURCES_PER_SUBJECT, focus=question, wiki_lang=wiki_lang)
                     for q in subjects]
         found = "\n".join(c for c in contexts if c)
         if found:
             return found
-    return get_web_context(" ".join(subjects), fallback=fallback, default=default, focus=question)
+    return get_web_context(" ".join(subjects), fallback=fallback, default=default, focus=question, wiki_lang=wiki_lang)
 
 # ---------------------------
 # 🔧 LLM utilities
@@ -560,7 +613,8 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
 
     locale = L.get("locale", "en_US")
     date = format_date(now, format='MMMM yyyy', locale=locale).capitalize()
-    web_data = get_web_context(topic, current_date=date, fallback=seed_topic)
+    wiki_lang = locale.split("_")[0]
+    web_data = get_web_context(topic, current_date=date, fallback=seed_topic, wiki_lang=wiki_lang)
     system_date = L["prompts"]["system_date"].format(date=date)
     system_prompt = system_date + L["prompts"]["system_data"].format(context=web_data)
 
@@ -582,7 +636,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
         # Chaque partie a sa propre documentation, à défaut celle du sujet
         # L'objectif de chaque partie est fixe, quelle que soit la question posée par le modèle
         role = L["roles"][i]
-        section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section)
+        section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section, wiki_lang=wiki_lang)
         section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
         text = generate_section(topic, section, role["goal"], sections[1:], other_sections, L, section_prompt)
         sections.append(text)
@@ -598,6 +652,9 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
 # ---------------------------
 # 🧹 Cleaning
 # ---------------------------
+# Cyrillique, arabe, indien, thaï, japonais, chinois, coréen ; le grec reste pour les étymologies
+FOREIGN_SCRIPTS = re.compile(r'[\u0400-\u04ff\u0600-\u06ff\u0900-\u0e7f\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]+')
+
 def clean_text(text: str) -> str:
     # 1. Suppression des enrichissements Markdown (gras, italique, titres)
     text = re.sub(r'\*{1,2}(.*?)\*{1,2}', r'\1', text)
@@ -617,6 +674,9 @@ def clean_text(text: str) -> str:
     # Balises HTML éventuellement recopiées depuis les sources web
     text = re.sub(r'</?[a-zA-Z][^>]*>', '', text)
     
+    # Caractères d'autres écritures que certains modèles glissent dans le texte
+    text = FOREIGN_SCRIPTS.sub('', text)
+
     # 4. GESTION DES ESPACES ET SAUTS DE LIGNE (Optimisée)
     # Remplace les tabulations et espaces multiples par un seul espace
     text = re.sub(r'[ \t]+', ' ', text)
