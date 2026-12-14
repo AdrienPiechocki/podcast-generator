@@ -21,6 +21,7 @@ from datetime import datetime
 from babel.dates import format_date
 from contextlib import contextmanager
 from functools import lru_cache
+from collections import Counter
 
 # ---------------------------
 # 🪵 Logging
@@ -72,6 +73,11 @@ TITLES_PER_GENERATION = 5
 # Au-delà de ce nombre de noms propres repris des parties précédentes, on réécrit.
 # Des reprises sont normales : toutes les parties parlent du même sujet.
 MAX_REPEATED_NAMES = 5
+# Une phrase est redite quand cette part de ses mots (pondérés par leur rareté) figure
+# déjà dans une seule phrase précédente. En dessous de MIN_SENTENCE_STEMS mots, on la garde.
+REPEATED_SENTENCE_SHARE = 0.5
+MIN_SENTENCE_STEMS = 4
+MAX_QUESTION_CHARS = 300
 now = datetime.now()
 
 # ---------------------------
@@ -479,8 +485,9 @@ def remember_topic(history: dict, seed_topic: str, title: str) -> None:
 # ---------------------------
 # 📋 Outline generation
 # ---------------------------
-def generate_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -> list[tuple[str, str]]:
-    """Retourne les parties : (question à laquelle répondre, mots-clés pour la recherche web)."""
+def generate_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -> list[tuple[str, str, str]]:
+    """Retourne les parties : (question à laquelle répondre, mots-clés pour la recherche web,
+    notions que cette partie est seule à expliquer)."""
     prompt = L["prompts"]["outline_generation"].format(topic=topic, theme=theme or topic)
 
     raw = call_llm(prompt, system_prompt, temperature=0.5)
@@ -493,14 +500,16 @@ def generate_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -
     outline = []
     for line in lines:
         line = re.sub(r'</?\w+>|\[/?\w+\]?|\*', '', line).strip()
-        question, _, query = line.partition("|")
-        question = question.strip()[:160]
+        question, query, points = (part.strip() for part in [*line.split("|", 2), "", ""][:3])
+        # Une question trop longue est coupée entre deux mots
+        if len(question) > MAX_QUESTION_CHARS:
+            question = question[:MAX_QUESTION_CHARS].rsplit(" ", 1)[0]
         if question:
-            outline.append((question, query.strip()[:200] or f"{topic} {question}"))
+            outline.append((question, query[:200] or f"{topic} {question}", points[:200]))
 
     if len(outline) < 3:
         log.warning(f"Outline too short, using default. Réponse du modèle : {raw[:300]!r}")
-        outline = [(q, f"{topic} {q}") for q in L["fallback"]["outline"]]
+        outline = [(q, f"{topic} {q}", "") for q in L["fallback"]["outline"]]
 
     return outline[:5]
 
@@ -541,11 +550,53 @@ def repeated_names(text: str, previous_texts: list[str], subject: str) -> list[s
     )
 
 
-def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str) -> str:
+SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+
+def sentence_stems(sentence: str) -> set[str]:
+    """Débuts des mots de 4 lettres et plus, sans accents."""
+    plain = unicodedata.normalize("NFKD", sentence.lower()).encode("ascii", "ignore").decode()
+    return {word[:5] for word in re.findall(r"[a-z]{4,}", plain)}
+
+def drop_repeated_sentences(text: str, previous_texts: list[str]) -> str:
+    """Retire les phrases qui redisent presque mot pour mot une phrase précédente.
+    Les reformulations passent au travers."""
+    said = [sentence_stems(s) for t in previous_texts for s in SENTENCE_END.split(t)]
+    paragraphs = [SENTENCE_END.split(p.strip()) for p in text.split("\n\n") if p.strip()]
+    every = said + [sentence_stems(s) for p in paragraphs for s in p]
+    frequency = Counter(stem for stems in every for stem in stems)
+
+    def weight(stems: set[str]) -> float:
+        return sum(math.log(len(every) / frequency[stem]) for stem in stems)
+
+    kept_paragraphs = []
+    for paragraph in paragraphs:
+        kept = []
+        for sentence in paragraph:
+            stems = sentence_stems(sentence)
+            total = weight(stems)
+            if (len(stems) >= MIN_SENTENCE_STEMS and total
+                    and any(weight(stems & other) / total >= REPEATED_SENTENCE_SHARE for other in said)):
+                log.info(f"Redite retirée : {sentence}")
+                continue
+            kept.append(sentence)
+            said.append(stems)
+        if kept:
+            kept_paragraphs.append(" ".join(kept))
+    return "\n\n".join(kept_paragraphs)
+
+
+def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str, own_points: str = "", other_points: str = "") -> str:
     # Le texte entier : un résumé ne dit pas quels termes ont déjà été expliqués
     already_covered = ""
     if previous_texts:
         already_covered = L["prompts"]["already_covered_label"].format(text="\n\n".join(previous_texts))
+
+    # Sans ce partage, chaque partie reprend les notions de base depuis le début
+    scope = "\n".join(
+        L["prompts"][label].format(points=points)
+        for label, points in (("own_points_label", own_points), ("other_points_label", other_points))
+        if points and label in L["prompts"]
+    )
 
     base_prompt_kwargs = dict(
         topic=topic,
@@ -553,6 +604,7 @@ def generate_section(topic: str, section: str, goal: str, previous_texts: list[s
         goal=goal,
         already_covered=already_covered,
         other_sections=", ".join(other_sections),
+        scope=scope,
         style=L["target_style"]
     )
 
@@ -620,8 +672,9 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
 
     log.info(msgs["generating_outline"])
     outline = generate_outline(topic, L, system_prompt, seed_topic)
-    questions = [question for question, _ in outline]
+    questions = [question for question, _, _ in outline]
     log.info(f"Outline: {questions}")
+    log.info(f"Notions par partie : {[points for _, _, points in outline]}")
 
     sections = []
     processed_sections = []
@@ -630,15 +683,18 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
     intro = generate_intro(topic, questions, L, system_prompt)
     sections.append(intro)
 
-    for i, (section, query) in enumerate(outline):
+    for i, (section, query, own_points) in enumerate(outline):
         other_sections = [q for q in questions if q != section]
+        other_points = ", ".join(points for j, (_, _, points) in enumerate(outline) if j != i and points)
         log.info(msgs["generating_section"].format(i=i + 1, total=len(outline), section=section))
         # Chaque partie a sa propre documentation, à défaut celle du sujet
         # L'objectif de chaque partie est fixe, quelle que soit la question posée par le modèle
         role = L["roles"][i]
         section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section, wiki_lang=wiki_lang)
         section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
-        text = generate_section(topic, section, role["goal"], sections[1:], other_sections, L, section_prompt)
+        text = generate_section(topic, section, role["goal"], sections[1:], other_sections, L, section_prompt, own_points, other_points)
+        # L'intro annonce le plan : elle ne compte pas comme déjà dite
+        text = drop_repeated_sentences(text, sections[1:])
         sections.append(text)
         points = resume_section(text, L)
         processed_sections.append(points)
