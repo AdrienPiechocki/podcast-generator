@@ -70,6 +70,7 @@ LANG_DIR = os.path.join(os.path.dirname(__file__), "lang")
 HISTORY_SIZE = 10
 HISTORY_FILE = os.path.join(os.path.dirname(__file__), ".podcast_history.json")
 TITLES_PER_GENERATION = 5
+MAX_TITLE_CHECKS = 3
 # Au-delà de ce nombre de noms propres repris des parties précédentes, on réécrit.
 # Des reprises sont normales : toutes les parties parlent du même sujet.
 MAX_REPEATED_NAMES = 5
@@ -461,8 +462,21 @@ def generate_topic(L: dict, history: dict, theme: Optional[str] = None) -> tuple
 
     if not titles:
         return L["fallback"]["topic"], None
+
+    # Le modèle invente parfois un lien entre deux choses réelles : on vérifie sur le web,
+    # et à défaut d'un titre confirmé le thème lui-même sert de titre
+    chosen = choose_title(titles, seed_topic, L, history)
+    candidates = [chosen, *(t for t in titles if t != chosen)]
+    for title in candidates[:MAX_TITLE_CHECKS]:
+        if title_is_grounded(title, L):
+            return title, seed_topic
+        log.warning(f"Titre non confirmé par le web, écarté : {title}")
+    return seed_topic, seed_topic
+
+
+def choose_title(titles: list[str], seed_topic: str, L: dict, history: dict) -> str:
     if len(titles) == 1:
-        return titles[0], seed_topic
+        return titles[0]
 
     # Let the LLM pick the most original one
     avoid = ""
@@ -472,7 +486,19 @@ def generate_topic(L: dict, history: dict, theme: Optional[str] = None) -> tuple
     chosen = call_llm(L["prompts"]["topic_choice"].format(topics=topics_str, avoid=avoid, theme=seed_topic), temperature=0.2)
 
     title = "" if "[REGENERATE]" in chosen else clean_title(chosen)
-    return title or random.choice(titles), seed_topic
+    return title or random.choice(titles)
+
+
+def title_is_grounded(title: str, L: dict) -> bool:
+    """Le web confirme-t-il ce que le titre affirme ? Sans page trouvée, rien ne le confirme : il est écarté."""
+    if "title_check" not in L["prompts"]:
+        return True
+    context = get_web_context(title, default="")
+    if not context:
+        return False
+    answer = call_llm(L["prompts"]["title_check"].format(title=title, context=context), temperature=0)
+    log.info(f"Vérification du titre : {answer}")
+    return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
 
 
 def remember_topic(history: dict, seed_topic: str, title: str) -> None:
