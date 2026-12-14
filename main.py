@@ -669,6 +669,24 @@ def generate_intro(topic: str, outline: list[str], body: list[str], L: dict, sys
     content = extract_tag(raw, "I")
     return content if content else clean_text(raw)
 
+# Nombres écrits en chiffres, avec leurs séparateurs : « 2 000 », « 37,6 », « 1.5 »
+NUMBER = re.compile(r"\d+(?:(?:[.,]|\s(?=\d{3}(?!\d)))\d+)*")
+
+def numbers(text: str) -> set[str]:
+    return {re.sub(r"\s", "", n).replace(",", ".") for n in NUMBER.findall(text)}
+
+def drop_unsupported_figures(intro: str, body: list[str]) -> str:
+    """Retire les phrases de l'intro qui citent un nombre absent des parties."""
+    known = numbers("\n".join(body))
+    kept = []
+    for sentence in SENTENCE_END.split(intro):
+        if numbers(sentence) - known:
+            log.info(f"Chiffre absent des parties, phrase retirée : {sentence}")
+            continue
+        kept.append(sentence)
+    return " ".join(kept)
+
+
 def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, system_prompt: str) -> str:
     all_ideas = "\n".join(f"- {s['ideas']}" for s in processed_sections if s.get('ideas'))
     all_keywords = "\n".join(f"- {kw}" for s in processed_sections for kw in s.get('keywords', '').splitlines() if kw.strip())
@@ -723,7 +741,8 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
 
     # L'intro vient après les parties, pour annoncer leur contenu avec les mêmes chiffres
     log.info(msgs["generating_intro"])
-    sections.insert(0, generate_intro(topic, questions, sections, L, system_prompt))
+    intro = generate_intro(topic, questions, sections, L, system_prompt)
+    sections.insert(0, drop_unsupported_figures(intro, sections))
 
     log.info(msgs["generating_conclusion"])
     conclusion = generate_conclusion(topic, processed_sections, L, system_prompt)
