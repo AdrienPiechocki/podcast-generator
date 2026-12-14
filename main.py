@@ -704,6 +704,66 @@ def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, sys
     return content if content else clean_text(raw)
 
 # ---------------------------
+# 🔎 Figure check
+# ---------------------------
+# Chiffres, et quantités écrites en lettres qui en tiennent lieu
+FIGURE = re.compile(
+    r"\d|\b(?:deux|trois|quatre|cinq|dix|douze|vingt|cent|mille) fois\b|\b(?:tiers|quart|moitié|double|triple)\b"
+    r"|\b(?:two|three|four|five|ten|twelve|twenty|hundred|thousand)(?:fold| times)\b|\b(?:third|quarter|half|twice)\b",
+    re.IGNORECASE)
+FIGURE_PASSAGES = 4
+
+def source_windows(sources: str) -> list[str]:
+    """Découpe les sources en passages de trois phrases qui se recouvrent."""
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", sources) if s.strip()]
+    return [" ".join(sentences[i:i + 3]) for i in range(0, len(sentences), 2)]
+
+def check_figures(content: str, sources: list[str], L: dict) -> list[tuple[str, str]]:
+    """Phrases dont un chiffre n'est pas confirmé par les sources : (phrase, explication).
+    Rien n'est retiré du texte : le contrôle se trompe parfois."""
+    windows = source_windows("\n\n".join(sources))
+    if "figure_check" not in L["prompts"] or not windows:
+        return []
+    stems = [sentence_stems(w) for w in windows]
+    figures = [numbers(w) for w in windows]
+    frequency = Counter(stem for s in stems for stem in s)
+
+    doubts = []
+    for paragraph in content.split("\n\n"):
+        sentences = SENTENCE_END.split(paragraph.strip())
+        for i, sentence in enumerate(sentences):
+            if not FIGURE.search(sentence):
+                continue
+            words, values = sentence_stems(sentence), numbers(sentence)
+
+            # Les passages les plus proches : mots rares en commun, et surtout mêmes nombres
+            def score(k: int) -> float:
+                return sum(math.log(len(windows) / frequency[w]) for w in words & stems[k]) + 8 * len(values & figures[k])
+
+            best = sorted(range(len(windows)), key=score, reverse=True)[:FIGURE_PASSAGES]
+            prompt = L["prompts"]["figure_check"].format(
+                passages="\n---\n".join(windows[k] for k in best),
+                context=" ".join(sentences[max(0, i - 2):i]) or "-",
+                sentence=sentence,
+            )
+            try:
+                answer = call_llm(prompt, temperature=0, max_tokens=300)
+            except GenerationError as e:
+                log.warning(f"Chiffre non vérifié ({e}) : {sentence}")
+                continue
+            if re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE):
+                reason = re.sub(r"\s*\[(?:NON|NO)\]", "", answer, flags=re.IGNORECASE).strip()
+                log.warning(f"Chiffre à vérifier : {sentence}")
+                doubts.append((sentence, reason))
+    return doubts
+
+def figures_report(doubts: list[tuple[str, str]], L: dict) -> str:
+    msgs = L["log_messages"]
+    lines = [msgs.get("figures_report_title", "Figures to check")]
+    lines += [f"- {sentence}\n  → {reason}" for sentence, reason in doubts] or [msgs.get("figures_report_none", "-")]
+    return "\n\n".join(lines) + "\n"
+
+# ---------------------------
 # 🧠 Main pipeline
 # ---------------------------
 def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None) -> str:
@@ -873,6 +933,8 @@ def create_podcast(
         log.info(f"\n🎯 Topic: {topic}\n")
         log.info(msgs["generating_content"])
         content = clean_text(generate_full_content(topic, L, seed_topic or "", sources))
+        log.info(msgs.get("checking_figures", "Checking figures..."))
+        doubts = check_figures(content, sources, L)
     finally:
         # Libère la mémoire avant la synthèse vocale, même en cas d'échec
         unload_model()
@@ -896,6 +958,8 @@ def create_podcast(
         os.replace(tmp_srt, srt_path)
         with open(os.path.join(output_dir, "podcast_sources.txt"), "w", encoding="utf-8") as f:
             f.write("\n\n".join(sources))
+        with open(os.path.join(output_dir, "podcast_a_verifier.txt"), "w", encoding="utf-8") as f:
+            f.write(figures_report(doubts, L))
         os.replace(tmp_audio, audio_path)
     finally:
         for path in (tmp_text, tmp_audio, tmp_srt):
