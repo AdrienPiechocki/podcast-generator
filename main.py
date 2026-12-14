@@ -7,6 +7,7 @@ import json
 import random
 import logging
 import sys
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import urlparse
@@ -159,6 +160,9 @@ MAX_SOURCES = 3
 MAX_SOURCE_CHARS = 2500
 NOISE_DOMAINS = ("pinterest", "reddit", "quora", "forum", "amazon", "ebay", "youtube")
 NO_WEB_DATA = "Pas de données web récentes disponibles."
+# Les moteurs bloquent par moments les requêtes automatiques : on insiste un peu
+SEARCH_ATTEMPTS = 3
+SEARCH_RETRY_DELAY = 2  # secondes, doublées à chaque nouvel essai
 
 def fetch_article(url: str) -> str:
     """Texte principal d'une page, ou chaîne vide si elle est illisible."""
@@ -170,13 +174,17 @@ def fetch_article(url: str) -> str:
         return ""
 
 def search_web(query: str) -> list[dict]:
-    try:
-        with suppress_all_output():
-            with DDGS() as ddgs:
-                return list(ddgs.text(query, max_results=10))
-    except Exception as e:
-        log.warning(f"Recherche web échouée pour « {query} » : {e}")
-        return []
+    for attempt in range(1, SEARCH_ATTEMPTS + 1):
+        try:
+            with suppress_all_output():
+                with DDGS() as ddgs:
+                    return list(ddgs.text(query, max_results=10))
+        except Exception as e:
+            if attempt == SEARCH_ATTEMPTS:
+                log.warning(f"Recherche web échouée pour « {query} » après {attempt} essais : {e}")
+            else:
+                time.sleep(SEARCH_RETRY_DELAY * 2 ** (attempt - 1))
+    return []
 
 def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA) -> str:
     context_parts = []
