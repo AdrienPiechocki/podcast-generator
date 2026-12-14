@@ -8,7 +8,7 @@ Automatic technical podcast generator in French and English. The script picks a 
 
 1. **Topic generation** — a topic is picked randomly from a pool of topics, then AI generates a unique title to be used.
 2. **Outline** — the LLM generates a plan with 4 to 6 distinct sections
-3. **Writing** — the model is given the most relevant passages of a few web articles, searched separately for each thing a section compares (Wikipedia takes over when the search engines return nothing); intro, sections, and conclusion are written sequentially; the outline assigns each section the points only it explains, each section is aware of what was already covered, and sentences that repeat an earlier one almost word for word are removed
+3. **Writing** — the model is given the most relevant passages of a few web articles, searched separately for each thing a section compares (Wikipedia takes over when the search engines return nothing); sections are written one after the other, then the intro (from their text) and the conclusion; the outline assigns each section the points only it explains, each section is aware of what was already covered, and sentences that repeat an earlier one almost word for word are removed
 4. **Text-to-speech** — the script is converted to `.wav` by `edge-tts` using one of the available voices for the selected language
 5. **Output** — the raw text is always saved to `podcast_text.txt`, audio to `podcast.wav`
 
@@ -20,7 +20,7 @@ Automatic technical podcast generator in French and English. The script picks a 
 |------|------|---------|
 | Python 3.9+ | Run the script | [python.org](https://www.python.org/downloads/) |
 | [Ollama](https://ollama.com) | Local LLM | See platform instructions below |
-| `gemma4` model | Text generation | `ollama pull gemma4` |
+| `gemma4:26b-a4b-it-qat` model (16 GB download) | Text generation | `ollama pull gemma4:26b-a4b-it-qat` |
 
 ---
 
@@ -38,7 +38,7 @@ Install Ollama:
 
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
-ollama pull gemma4
+ollama pull gemma4:26b-a4b-it-qat
 ```
 
 Python dependencies are installed automatically in a `.venv/` virtualenv on first run.
@@ -55,7 +55,7 @@ cd podcast-generator
 Install Ollama: download the installer from [ollama.com](https://ollama.com), then in a terminal:
 
 ```bat
-ollama pull gemma4
+ollama pull gemma4:26b-a4b-it-qat
 ```
 
 Python dependencies are installed automatically in a `.venv\` virtualenv on first run.
@@ -134,7 +134,7 @@ run.bat --lang en "Containerization in critical environments"
 
 | Environment variable | Default | Role |
 |----------|---------|------|
-| `PODCAST_MODEL` | `gemma4` | Ollama model |
+| `PODCAST_MODEL` | `gemma4:26b-a4b-it-qat` | Ollama model |
 | `PODCAST_KEEP_ALIVE` | `0` | How long the model stays loaded once the script is written (`0` = unloaded immediately) |
 
 `MAX_RETRIES` (retries on LLM failure, default `3`) can be adjusted in `main.py`.
@@ -197,7 +197,7 @@ Make sure the service is running:
 - **Linux:** `ollama serve`
 - **Windows:** Ollama runs as a background service after installation. If it is not responding, relaunch it from the Start menu or run `ollama serve` in a terminal.
 
-If the model is not yet downloaded: `ollama pull gemma4`.
+If the model is not yet downloaded: `ollama pull gemma4:26b-a4b-it-qat`.
 
 ### LLM response truncated
 

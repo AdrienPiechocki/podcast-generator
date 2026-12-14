@@ -58,7 +58,7 @@ def suppress_all_output():
 # ---------------------------
 # ⚙️ Config
 # ---------------------------
-MODEL = os.getenv("PODCAST_MODEL", "gemma4")
+MODEL = os.getenv("PODCAST_MODEL", "gemma4:26b-a4b-it-qat")
 # Le modèle reste chargé pendant toute la génération, puis on applique cette valeur.
 # "0" = déchargement immédiat.
 KEEP_ALIVE = os.getenv("PODCAST_KEEP_ALIVE", "0")
@@ -630,11 +630,12 @@ def generate_section(topic: str, section: str, goal: str, previous_texts: list[s
     return content
 
 
-def generate_intro(topic: str, outline: list[str], L: dict, system_prompt: str) -> str:
+def generate_intro(topic: str, outline: list[str], body: list[str], L: dict, system_prompt: str) -> str:
     outline_str = ", ".join(outline)
     prompt = L["prompts"]["intro_generation"].format(
         topic=topic,
         outline_str=outline_str,
+        script="\n\n".join(body),
         style=L["target_style"]
     )
 
@@ -679,10 +680,6 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
     sections = []
     processed_sections = []
 
-    log.info(msgs["generating_intro"])
-    intro = generate_intro(topic, questions, L, system_prompt)
-    sections.append(intro)
-
     for i, (section, query, own_points) in enumerate(outline):
         other_sections = [q for q in questions if q != section]
         other_points = ", ".join(points for j, (_, _, points) in enumerate(outline) if j != i and points)
@@ -692,12 +689,15 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
         role = L["roles"][i]
         section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section, wiki_lang=wiki_lang)
         section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
-        text = generate_section(topic, section, role["goal"], sections[1:], other_sections, L, section_prompt, own_points, other_points)
-        # L'intro annonce le plan : elle ne compte pas comme déjà dite
-        text = drop_repeated_sentences(text, sections[1:])
+        text = generate_section(topic, section, role["goal"], sections, other_sections, L, section_prompt, own_points, other_points)
+        text = drop_repeated_sentences(text, sections)
         sections.append(text)
         points = resume_section(text, L)
         processed_sections.append(points)
+
+    # L'intro vient après les parties, pour annoncer leur contenu avec les mêmes chiffres
+    log.info(msgs["generating_intro"])
+    sections.insert(0, generate_intro(topic, questions, sections, L, system_prompt))
 
     log.info(msgs["generating_conclusion"])
     conclusion = generate_conclusion(topic, processed_sections, L, system_prompt)

@@ -66,7 +66,7 @@ fi
 # ---------- Ollama check ---------------------------------------------------
 if ! command -v ollama &>/dev/null; then
     warn "Ollama is not installed or not in PATH."
-    warn "Install it from https://ollama.com, then run: ollama pull gemma4"
+    warn "Install it from https://ollama.com, then run: ollama pull gemma4:26b-a4b-it-qat"
 fi
 
 # ---------- Launch ---------------------------------------------------------
