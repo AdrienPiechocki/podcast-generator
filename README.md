@@ -108,6 +108,7 @@ run.bat --lang en "Containerization in critical environments"
 | `podcast_text.txt` | Full podcast script |
 | `podcast.wav` | Synthesized audio |
 | `podcast.vtt` | Subtitles |
+| `podcast_sources.txt` | Web passages given to the model, to check the script against |
 
 ---
 

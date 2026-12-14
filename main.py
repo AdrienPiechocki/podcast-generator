@@ -520,8 +520,9 @@ def generate_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -
 
     lines = extract_tag_list(raw, "P")
     if len(lines) < 3:
-        # Balises mal fermées : on garde toute ligne qui en porte une
-        lines = [l for l in raw.splitlines() if re.search(r'\[/?P\]?', l, re.IGNORECASE)]
+        # Balises mal fermées ou numérotées ([1] au lieu de [P]) : on garde toute ligne
+        # qui en porte une, ou qui a la forme « question | mots-clés »
+        lines = [l for l in raw.splitlines() if re.search(r'\[/?(?:P|\d)\]?|\?.*\|', l, re.IGNORECASE)]
 
     outline = []
     for line in lines:
@@ -705,13 +706,16 @@ def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, sys
 # ---------------------------
 # 🧠 Main pipeline
 # ---------------------------
-def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
+def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None) -> str:
+    """`sources` reçoit la documentation donnée au modèle, pour pouvoir vérifier le texte ensuite."""
+    sources = [] if sources is None else sources
     msgs = L["log_messages"]
 
     locale = L.get("locale", "en_US")
     date = format_date(now, format='MMMM yyyy', locale=locale).capitalize()
     wiki_lang = locale.split("_")[0]
     web_data = get_web_context(topic, current_date=date, fallback=seed_topic, wiki_lang=wiki_lang)
+    sources.append(f"=== {topic} ===\n{web_data}")
     system_date = L["prompts"]["system_date"].format(date=date)
     system_prompt = system_date + L["prompts"]["system_data"].format(context=web_data)
 
@@ -732,6 +736,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "") -> str:
         # L'objectif de chaque partie est fixe, quelle que soit la question posée par le modèle
         role = L["roles"][i]
         section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section, wiki_lang=wiki_lang)
+        sources.append(f"=== {section} ===\n{section_data}")
         section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
         text = generate_section(topic, section, role["goal"], sections, other_sections, L, section_prompt, own_points, other_points)
         text = drop_repeated_sentences(text, sections)
@@ -859,6 +864,7 @@ def create_podcast(
 
     history = load_history()
     seed_topic = None
+    sources: list[str] = []
 
     try:
         if not topic:
@@ -866,7 +872,7 @@ def create_podcast(
 
         log.info(f"\n🎯 Topic: {topic}\n")
         log.info(msgs["generating_content"])
-        content = clean_text(generate_full_content(topic, L, seed_topic or ""))
+        content = clean_text(generate_full_content(topic, L, seed_topic or "", sources))
     finally:
         # Libère la mémoire avant la synthèse vocale, même en cas d'échec
         unload_model()
@@ -888,6 +894,8 @@ def create_podcast(
         # Le .wav en dernier : sa présence signale que tout est prêt
         os.replace(tmp_text, text_file)
         os.replace(tmp_srt, srt_path)
+        with open(os.path.join(output_dir, "podcast_sources.txt"), "w", encoding="utf-8") as f:
+            f.write("\n\n".join(sources))
         os.replace(tmp_audio, audio_path)
     finally:
         for path in (tmp_text, tmp_audio, tmp_srt):
