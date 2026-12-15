@@ -72,6 +72,7 @@ HISTORY_SIZE = 10
 HISTORY_FILE = os.path.join(os.path.dirname(__file__), ".podcast_history.json")
 TITLES_PER_GENERATION = 5
 MAX_TITLE_CHECKS = 3
+TITLE_ROUNDS = 3
 # Au-delà de ce nombre de noms propres repris des parties précédentes, on réécrit.
 # Des reprises sont normales : toutes les parties parlent du même sujet.
 MAX_REPEATED_NAMES = 5
@@ -454,27 +455,30 @@ def generate_topic(L: dict, history: dict, theme: Optional[str] = None) -> tuple
     system_prompt = L["prompts"]["system_date"].format(date=date)
 
     angles = L.get("angles") or ["général"]
-    selected_angles = random.sample(angles, min(TITLES_PER_GENERATION, len(angles)))
-    prompt = L["prompts"]["topic_generation"].format(
-        seed=random.randint(0, 100000),
-        topic=seed_topic,
-        angles="\n".join(f"- {a}" for a in selected_angles),
-        count=len(selected_angles),
-    )
-    raw = call_llm(prompt, system_prompt, extra_options=TOPIC_OPTIONS)
-    titles = [t for t in (clean_title(t) for t in extract_tag_list(raw, "T")) if t]
+    # Le thème seul est trop vaste pour un titre : si aucun titre n'est confirmé, on en redemande
+    for round_ in range(1, TITLE_ROUNDS + 1):
+        selected_angles = random.sample(angles, min(TITLES_PER_GENERATION, len(angles)))
+        prompt = L["prompts"]["topic_generation"].format(
+            seed=random.randint(0, 100000),
+            topic=seed_topic,
+            angles="\n".join(f"- {a}" for a in selected_angles),
+            count=len(selected_angles),
+        )
+        raw = call_llm(prompt, system_prompt, extra_options=TOPIC_OPTIONS)
+        titles = [t for t in (clean_title(t) for t in extract_tag_list(raw, "T")) if t]
+        if not titles:
+            continue
 
-    if not titles:
-        return L["fallback"]["topic"], None
+        # Le modèle invente parfois un lien entre deux choses réelles : on vérifie sur le web
+        chosen = choose_title(titles, seed_topic, L, history)
+        candidates = [chosen, *(t for t in titles if t != chosen)]
+        for title in candidates[:MAX_TITLE_CHECKS]:
+            if title_is_grounded(title, L):
+                return title, seed_topic
+            log.warning(f"Titre non confirmé par le web, écarté : {title}")
+        log.warning(f"Aucun titre confirmé (essai {round_}/{TITLE_ROUNDS})")
 
-    # Le modèle invente parfois un lien entre deux choses réelles : on vérifie sur le web,
-    # et à défaut d'un titre confirmé le thème lui-même sert de titre
-    chosen = choose_title(titles, seed_topic, L, history)
-    candidates = [chosen, *(t for t in titles if t != chosen)]
-    for title in candidates[:MAX_TITLE_CHECKS]:
-        if title_is_grounded(title, L):
-            return title, seed_topic
-        log.warning(f"Titre non confirmé par le web, écarté : {title}")
+    # Dernier recours : le thème lui-même, ou le titre de secours s'il n'y a rien eu du tout
     return seed_topic, seed_topic
 
 
