@@ -999,8 +999,34 @@ def _pop_arg(args: list, flag: str) -> tuple[Optional[str], list]:
     return None, args
 
 
+HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [TITLE]
+       run.bat [--lang LANG] [--theme THEME] [TITLE]
+
+Generate a podcast (script, audio and subtitles) on a given topic.
+
+Arguments:
+  TITLE          Exact title of the podcast. Without it, a title is picked
+                 within the theme.
+
+Options:
+  --lang LANG    Language code (e.g. fr, en). Default: interactive menu.
+  --theme THEME  Theme from the language file; the model finds a title
+                 within it. Ignored if a TITLE is given. Default: random.
+  -h, --help     Show this help and exit.
+
+Examples:
+  ./run.sh
+  ./run.sh --lang fr
+  ./run.sh --lang fr "La conteneurisation dans les environnements critiques"
+"""
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
+
+    if "-h" in args or "--help" in args:
+        print(HELP_TEXT)
+        sys.exit(0)
 
     lang_arg,  args = _pop_arg(args, "--lang")
 

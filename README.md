@@ -100,6 +100,7 @@ run.bat --lang en "Containerization in critical environments"
 |----------|-------------|---------|
 | `--lang` | Language code (e.g. `fr`, `en`) | Interactive menu |
 | `--theme` | Theme from the language file; the model finds a title within it. Ignored if a title is given | Random theme |
+| `-h`, `--help` | Show the help and exit | |
 
 ### Output files
 
