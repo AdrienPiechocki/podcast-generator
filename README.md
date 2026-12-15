@@ -110,7 +110,7 @@ run.bat --lang en "Containerization in critical environments"
 | `podcast.wav` | Synthesized audio |
 | `podcast.vtt` | Subtitles |
 | `podcast_sources.txt` | Web passages given to the model, to check the script against |
-| `podcast_a_verifier.txt` | Sentences with a figure the sources do not confirm. Nothing is removed; the check misses errors and raises false alarms |
+| `podcast_a_verifier.txt` | Sentences with a fact (figure, name, date, claim) the sources do not confirm. Nothing is removed; the check misses errors and raises false alarms |
 
 ---
 
