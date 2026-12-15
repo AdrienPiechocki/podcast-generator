@@ -79,6 +79,9 @@ MAX_REPEATED_NAMES = 5
 # déjà dans une seule phrase précédente. En dessous de MIN_SENTENCE_STEMS mots, on la garde.
 REPEATED_SENTENCE_SHARE = 0.5
 MIN_SENTENCE_STEMS = 4
+# Passe finale sur l'intro et la conclusion, qui annoncent et résument le corps par nature :
+# plus stricte, car elles redisent plus souvent des reformulations que des phrases identiques.
+FINAL_REPEATED_SENTENCE_SHARE = 0.4
 MAX_QUESTION_CHARS = 300
 now = datetime.now()
 
@@ -585,7 +588,7 @@ def sentence_stems(sentence: str) -> set[str]:
     plain = unicodedata.normalize("NFKD", sentence.lower()).encode("ascii", "ignore").decode()
     return {word[:5] for word in re.findall(r"[a-z]{4,}", plain)}
 
-def drop_repeated_sentences(text: str, previous_texts: list[str]) -> str:
+def drop_repeated_sentences(text: str, previous_texts: list[str], share: float = REPEATED_SENTENCE_SHARE) -> str:
     """Retire les phrases qui redisent presque mot pour mot une phrase précédente.
     Les reformulations passent au travers."""
     said = [sentence_stems(s) for t in previous_texts for s in SENTENCE_END.split(t)]
@@ -603,7 +606,7 @@ def drop_repeated_sentences(text: str, previous_texts: list[str]) -> str:
             stems = sentence_stems(sentence)
             total = weight(stems)
             if (len(stems) >= MIN_SENTENCE_STEMS and total
-                    and any(weight(stems & other) / total >= REPEATED_SENTENCE_SHARE for other in said)):
+                    and any(weight(stems & other) / total >= share for other in said)):
                 log.info(f"Redite retirée : {sentence}")
                 continue
             kept.append(sentence)
@@ -611,6 +614,52 @@ def drop_repeated_sentences(text: str, previous_texts: list[str]) -> str:
         if kept:
             kept_paragraphs.append(" ".join(kept))
     return "\n\n".join(kept_paragraphs)
+
+
+def drop_repeats_keeping_some(text: str, previous_texts: list[str]) -> str:
+    """Passe finale : sans repli, un texte entièrement redit disparaîtrait de l'épisode."""
+    return drop_repeated_sentences(text, previous_texts, FINAL_REPEATED_SENTENCE_SHARE) or text
+
+
+# Au-delà de cette part de phrases, la réponse du modèle est jugée suspecte et ignorée
+MAX_REPEAT_SHARE = 0.25
+
+def remove_repeated_passages(sections: list[str], L: dict) -> list[str]:
+    """Relecture par le modèle : il désigne par leur numéro les phrases qui en redisent une plus haut.
+    Il ne réécrit rien. Au moins une phrase reste dans chaque partie ; en cas d'échec, texte inchangé."""
+    parts = [SENTENCE_END.split(section.strip()) for section in sections]
+    numbered, number = [], 0
+    for sentences in parts:
+        lines = []
+        for sentence in sentences:
+            number += 1
+            lines.append(f"[{number}] {sentence}")
+        numbered.append(" ".join(lines))
+    prompt = L["prompts"]["repeat_check"].format(text="\n\n".join(numbered))
+    try:
+        raw = call_llm(prompt, temperature=0.1, max_tokens=300)
+    except GenerationError as e:
+        log.warning(f"Relecture des redites impossible : {e}")
+        return sections
+
+    chosen = {int(n) for n in re.findall(r"\d+", extract_tag(raw, "D") or "")}
+    if not chosen or len(chosen) > number * MAX_REPEAT_SHARE:
+        if chosen:
+            log.warning(f"Relecture ignorée : {len(chosen)} phrases sur {number} désignées")
+        return sections
+
+    result, number = [], 0
+    for sentences in parts:
+        kept = []
+        for sentence in sentences:
+            number += 1
+            if number in chosen:
+                log.info(f"Redite retirée par relecture : {sentence}")
+            else:
+                kept.append(sentence)
+        # Une partie jamais vidée : on la garde telle quelle plutôt que de perdre un passage entier
+        result.append(" ".join(kept) if kept else " ".join(sentences))
+    return result
 
 
 def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str, own_points: str = "", other_points: str = "") -> str:
@@ -821,11 +870,20 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     # L'intro vient après les parties, pour annoncer leur contenu avec les mêmes chiffres
     log.info(msgs["generating_intro"])
     intro = generate_intro(topic, questions, sections, L, system_prompt)
-    sections.insert(0, drop_unsupported_figures(intro, sections))
+    intro = drop_unsupported_figures(intro, sections)
 
     log.info(msgs["generating_conclusion"])
     conclusion = generate_conclusion(topic, processed_sections, L, system_prompt)
+
+    # Passe finale : le corps fait foi, l'intro et la conclusion perdent ce qu'il a déjà dit
+    # (la conclusion aussi ce que dit l'intro)
+    conclusion = drop_repeats_keeping_some(conclusion, [intro, *sections])
+    intro = drop_repeats_keeping_some(intro, sections)
+    sections.insert(0, intro)
     sections.append(conclusion)
+
+    log.info(msgs.get("removing_repeats", "Removing repeated passages..."))
+    sections = remove_repeated_passages(sections, L)
 
     return "\n\n".join(sections)
 
