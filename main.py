@@ -762,6 +762,11 @@ def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, sys
 # ---------------------------
 FIGURE_PASSAGES = 4
 FACT_MIN_WORDS = 5
+# Un chiffre, une quantité en lettres, ou un mot capitalisé qui ne débute pas la phrase (nom propre)
+CHECKABLE = re.compile(
+    r"\d|(?<=[\w,;:’'()«] )[A-ZÀ-ÖØ-Þ][\wÀ-ÿ'’-]+"
+    r"|\b(?:deux|trois|quatre|cinq|dix|douze|vingt|cent|mille) fois\b|\b(?:tiers|quart|moitié|double|triple)\b"
+    r"|\b(?:two|three|four|five|ten|twelve|twenty|hundred|thousand)(?:fold| times)\b|\b(?:third|quarter|half|twice)\b")
 
 def source_windows(sources: str) -> list[str]:
     """Découpe les sources en passages de trois phrases qui se recouvrent."""
@@ -789,8 +794,9 @@ def check_figures(content: str, sources: list[str], L: dict) -> list[tuple[str, 
     for paragraph in content.split("\n\n"):
         sentences = SENTENCE_END.split(paragraph.strip())
         for i, sentence in enumerate(sentences):
-            # Les phrases trop courtes (transitions, relances) n'affirment aucun fait
-            if len(sentence.split()) < FACT_MIN_WORDS:
+            # Seules les phrases à fait vérifiable (chiffre, date, nom propre) sont jugées : le reste
+            # (explications générales) coûte un appel au modèle par phrase et ne donne que des fausses alertes
+            if len(sentence.split()) < FACT_MIN_WORDS or not CHECKABLE.search(sentence):
                 continue
             words, values = sentence_stems(sentence), numbers(sentence)
 
