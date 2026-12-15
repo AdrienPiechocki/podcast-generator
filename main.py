@@ -816,6 +816,8 @@ def check_figures(content: str, sources: list[str], L: dict) -> list[tuple[str, 
                     continue
                 # Les balises, et ce que le modèle met entre elles, ne sont pas une explication
                 reason = re.sub(r"\[([^\]/]{1,20})\][^\[]*\[/[^\]]{0,20}\]|\[[^\]]{0,20}\]", "", answer).strip()
+                # Une seule phrase d'explication : ce que le modèle ajoute après (« 12/12 », un chiffre seul…) est parasite
+                reason = next((p.strip() for p in re.split(r"\n\s*\n", reason) if p.strip()), "")
                 log.warning(f"Chiffre à vérifier : {sentence}")
                 doubts.append((sentence, reason))
     return doubts
