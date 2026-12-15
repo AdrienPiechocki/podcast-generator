@@ -585,7 +585,8 @@ def repeated_names(text: str, previous_texts: list[str], subject: str) -> list[s
     )
 
 
-SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+# Pas de coupure après une initiale seule (« George R. R. Martin »)
+SENTENCE_END = re.compile(r"(?<=[.!?…])(?<!\b[A-ZÀ-ÖØ-Þ]\.)\s+")
 
 def sentence_stems(sentence: str) -> set[str]:
     """Débuts des mots de 4 lettres et plus, sans accents."""
@@ -770,7 +771,7 @@ CHECKABLE = re.compile(
 
 def source_windows(sources: str) -> list[str]:
     """Découpe les sources en passages de trois phrases qui se recouvrent."""
-    sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", sources) if s.strip()]
+    sentences = [s for s in re.split(SENTENCE_END.pattern + r"|\n+", sources) if s.strip()]
     return [" ".join(sentences[i:i + 3]) for i in range(0, len(sentences), 2)]
 
 def figure_in(disputed: str, sentence: str) -> bool:
