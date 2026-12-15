@@ -84,6 +84,7 @@ MIN_SENTENCE_STEMS = 4
 # plus stricte, car elles redisent plus souvent des reformulations que des phrases identiques.
 FINAL_REPEATED_SENTENCE_SHARE = 0.4
 MAX_QUESTION_CHARS = 300
+OUTLINE_TRIES = 3
 now = datetime.now()
 
 # ---------------------------
@@ -531,13 +532,7 @@ def remember_topic(history: dict, seed_topic: str, title: str) -> None:
 # ---------------------------
 # 📋 Outline generation
 # ---------------------------
-def generate_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -> list[tuple[str, str, str]]:
-    """Retourne les parties : (question à laquelle répondre, mots-clés pour la recherche web,
-    notions que cette partie est seule à expliquer)."""
-    prompt = L["prompts"]["outline_generation"].format(topic=topic, theme=theme or topic)
-
-    raw = call_llm(prompt, system_prompt, temperature=0.5)
-
+def parse_outline(raw: str, topic: str) -> list[tuple[str, str, str]]:
     lines = extract_tag_list(raw, "P")
     if len(lines) < 3:
         # Balises mal fermées ou numérotées ([1] au lieu de [P]) : on garde toute ligne
@@ -553,20 +548,40 @@ def generate_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -
             question = question[:MAX_QUESTION_CHARS].rsplit(" ", 1)[0]
         if question:
             outline.append((question, query[:200] or f"{topic} {question}", points[:200]))
-
-    if len(outline) < 3:
-        log.warning(f"Outline too short, using default. Réponse du modèle : {raw[:300]!r}")
-        outline = [(q, f"{topic} {q}", "") for q in L["fallback"]["outline"]]
-
-    outline = outline[:5]
-    # Une partie peut dériver vers un homonyme ou un cas où le sujet n'apparaît qu'en passant
-    fallback = L["fallback"]["outline"]
-    for i, (question, _, _) in enumerate(outline):
-        if not question_on_topic(question, topic, L):
-            log.warning(f"Question hors sujet, remplacée : {question}")
-            default = fallback[i] if i < len(fallback) else fallback[-1]
-            outline[i] = (default, f"{topic} {default}", "")
     return outline
+
+
+def generate_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -> list[tuple[str, str, str]]:
+    """Retourne les parties : (question à laquelle répondre, mots-clés pour la recherche web,
+    notions que cette partie est seule à expliquer)."""
+    prompt = L["prompts"]["outline_generation"].format(topic=topic, theme=theme or topic)
+    fallback = L["fallback"]["outline"]
+
+    outline: list[Optional[tuple[str, str, str]]] = []
+    for attempt in range(1, OUTLINE_TRIES + 1):
+        raw = call_llm(prompt, system_prompt, temperature=0.5)
+        proposed = parse_outline(raw, topic)[:5]
+        if len(proposed) < 3:
+            log.warning(f"Outline too short (essai {attempt}/{OUTLINE_TRIES}). Réponse du modèle : {raw[:300]!r}")
+            continue
+        # Une partie peut dériver vers un homonyme ou un cas où le sujet n'apparaît qu'en passant :
+        # chaque question gardée a été contrôlée, et une partie rejetée est redemandée au nouveau plan
+        outline += [None] * (len(proposed) - len(outline))
+        for i, part in enumerate(proposed):
+            if outline[i] is None:
+                if question_on_topic(part[0], topic, L):
+                    outline[i] = part
+                else:
+                    log.warning(f"Question hors sujet, écartée : {part[0]}")
+        if all(outline):
+            break
+
+    if not any(outline):
+        log.warning("Outline invalide, using default.")
+        outline = [(q, f"{topic} {q}", "") for q in fallback]
+
+    # Dernier recours : la question générique de la même position (elle ne nomme pas de cas)
+    return [p or (fallback[min(i, len(fallback) - 1)], f"{topic} {fallback[min(i, len(fallback) - 1)]}", "") for i, p in enumerate(outline)]
 
 
 def question_on_topic(question: str, topic: str, L: dict) -> bool:
