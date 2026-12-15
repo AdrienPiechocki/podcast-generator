@@ -1099,13 +1099,15 @@ Arguments:
 
 Options:
   --lang LANG    Language code (e.g. fr, en). Default: interactive menu.
-  --theme THEME  Theme from the language file; the model finds a title
-                 within it. Ignored if a TITLE is given. Default: random.
+  --theme THEME  Any theme, in or out of the language file's list; the model
+                 finds a title within it. Ignored if a TITLE is given.
+                 Default: random theme from the list.
   -h, --help     Show this help and exit.
 
 Examples:
   ./run.sh
   ./run.sh --lang fr
+  ./run.sh --lang fr --theme "L'histoire des phares"
   ./run.sh --lang fr "La conteneurisation dans les environnements critiques"
 """
 
