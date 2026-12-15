@@ -168,6 +168,7 @@ Languages are defined as JSON files in the `lang/` folder. Any `.json` file plac
    | `topics` | List of technical domains the LLM can pick from |
    | `target_style` | Tone and style instructions passed to the LLM for every section |
    | `voice_model` | voice model for this language |
+   | `voice_rate` | optional speaking rate relative to the voice's natural speed (e.g. `"+12%"`; default `"+0%"`) |
    | `fallback` | Default title and outline used when the model's answer cannot be parsed |
    | `prompts` | All LLM prompt templates (see below) |
    | `log_messages` | Console messages displayed during generation |

@@ -889,8 +889,8 @@ def resume_section(text: str, L: dict) -> dict:
 # ---------------------------
 # 🔊 Generate TTS
 # ---------------------------
-async def generate_audio_and_subs(text, voice, audio_path, srt_path):
-    communicate = edge_tts.Communicate(text, voice)
+async def generate_audio_and_subs(text, voice, audio_path, srt_path, rate="+0%"):
+    communicate = edge_tts.Communicate(text, voice, rate=rate)
     submaker = edge_tts.SubMaker()
 
     with open(audio_path, "wb") as f:
@@ -986,7 +986,7 @@ def create_podcast(
         if voix_perso.enabled() and lang == "fr":
             generate_audio_and_subs_local(content, tmp_audio, tmp_srt)
         else:
-            asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt))
+            asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt, L.get("voice_rate", "+0%")))
 
         # Le .wav en dernier : sa présence signale que tout est prêt
         os.replace(tmp_text, text_file)
