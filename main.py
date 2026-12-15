@@ -473,6 +473,9 @@ def generate_topic(L: dict, history: dict, theme: Optional[str] = None) -> tuple
         chosen = choose_title(titles, seed_topic, L, history)
         candidates = [chosen, *(t for t in titles if t != chosen)]
         for title in candidates[:MAX_TITLE_CHECKS]:
+            if theme and not title_on_theme(title, theme, L):
+                log.warning(f"Titre hors thème, écarté : {title}")
+                continue
             if title_is_grounded(title, L):
                 return title, seed_topic
             log.warning(f"Titre non confirmé par le web, écarté : {title}")
@@ -495,6 +498,15 @@ def choose_title(titles: list[str], seed_topic: str, L: dict, history: dict) -> 
 
     title = "" if "[REGENERATE]" in chosen else clean_title(chosen)
     return title or random.choice(titles)
+
+
+def title_on_theme(title: str, theme: str, L: dict) -> bool:
+    """Le titre parle-t-il du thème demandé, et pas d'un homonyme ?"""
+    if "title_theme_check" not in L["prompts"]:
+        return True
+    answer = call_llm(L["prompts"]["title_theme_check"].format(title=title, theme=theme), temperature=0)
+    log.info(f"Titre dans le thème ? {answer}")
+    return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
 
 
 def title_is_grounded(title: str, L: dict) -> bool:
