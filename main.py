@@ -558,7 +558,24 @@ def generate_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -
         log.warning(f"Outline too short, using default. Réponse du modèle : {raw[:300]!r}")
         outline = [(q, f"{topic} {q}", "") for q in L["fallback"]["outline"]]
 
-    return outline[:5]
+    outline = outline[:5]
+    # Une partie peut dériver vers un homonyme ou un cas où le sujet n'apparaît qu'en passant
+    fallback = L["fallback"]["outline"]
+    for i, (question, _, _) in enumerate(outline):
+        if not question_on_topic(question, topic, L):
+            log.warning(f"Question hors sujet, remplacée : {question}")
+            default = fallback[i] if i < len(fallback) else fallback[-1]
+            outline[i] = (default, f"{topic} {default}", "")
+    return outline
+
+
+def question_on_topic(question: str, topic: str, L: dict) -> bool:
+    """La question d'une partie porte-t-elle sur le sujet, et pas sur ce qui le mentionne en passant ?"""
+    if "outline_check" not in L["prompts"]:
+        return True
+    answer = call_llm(L["prompts"]["outline_check"].format(question=question, topic=topic), temperature=0, max_tokens=200)
+    log.info(f"Question dans le sujet ? {answer}")
+    return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
 
 # ---------------------------
 # ✍️ Section generation
