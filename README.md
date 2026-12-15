@@ -191,6 +191,17 @@ Languages are defined as JSON files in the `lang/` folder. Any `.json` file plac
 
 ---
 
+## Custom voice (optional)
+
+By default the voice comes from `edge-tts`. If the environment variable `VOIX_URL` points to a compatible
+text-to-speech server (`POST {VOIX_URL}/tts` with `{"text": "..."}`, answering `{"wav_b64", "phrases": [{"texte", "debut", "fin"}]}`),
+the French podcast (other languages keep `edge-tts`) is spoken by that server instead and the output is a real WAV file. No voice or model is shipped with this
+repository. If the server is unreachable, the generation fails: there is no silent fallback to another voice.
+
+```bash
+VOIX_URL=http://127.0.0.1:8123 ./run.sh --lang fr
+```
+
 ## Troubleshooting
 
 ### Ollama not responding

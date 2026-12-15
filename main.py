@@ -1,5 +1,6 @@
 import asyncio
 import edge_tts
+import voix_perso
 import re
 import ollama
 import os
@@ -909,6 +910,24 @@ async def generate_audio_and_subs(text, voice, audio_path, srt_path):
         else:
             f.write(subtitles)
 
+def generate_audio_and_subs_local(text, audio_path, srt_path, max_chars=1200):
+    """Même sortie qu'avec edge-tts, mais la voix vient du serveur VOIX_URL (français seulement)."""
+    blocks = [""]
+    for sentence in re.split(r"(?<=[.!?…])\s+", text.strip()):
+        if blocks[-1] and len(blocks[-1]) + len(sentence) + 1 > max_chars:
+            blocks.append(sentence)
+        else:
+            blocks[-1] = f"{blocks[-1]} {sentence}".strip()
+    writer = voix_perso.WavWriter(audio_path)
+    all_cues = []
+    try:
+        for block in blocks:
+            wav, phrases = voix_perso.synthesize(block)
+            all_cues += voix_perso.cues(phrases, writer.add(wav))
+    finally:
+        writer.close()
+    voix_perso.write_vtt(srt_path, all_cues)
+
 # ---------------------------
 # 🎧 Full pipeline
 # ---------------------------
@@ -964,7 +983,10 @@ def create_podcast(
             f.write(f"LANG: {lang.upper()}\nTOPIC: {topic}\n\n{content}")
 
         log.info(msgs["generating_audio"])
-        asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt))
+        if voix_perso.enabled() and lang == "fr":
+            generate_audio_and_subs_local(content, tmp_audio, tmp_srt)
+        else:
+            asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt))
 
         # Le .wav en dernier : sa présence signale que tout est prêt
         os.replace(tmp_text, text_file)
