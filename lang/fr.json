@@ -194,7 +194,7 @@
   ],
   "target_style": "Style attendu :\n- Tu expliques à un auditeur curieux qui ne connaît rien au sujet\n- Phrases courtes et claires, rythme oral, ton posé, sans exclamations ni interpellations\n- Chaque terme technique est expliqué avec des mots simples à sa première apparition dans le podcast, et une seule fois\n- Des faits précis et des exemples : noms, lieux, dates, quantités avec leur unité et, si possible, une comparaison parlante\n- Bannis les formules creuses (« enjeux multiples », « secteur en pleine mutation », « transformation durable ») : dis exactement quoi, qui, comment et pourquoi\n- Terminer sur une phrase complète",
   "voice_model": "en-US-BrianMultilingualNeural",
-  "voice_rate": "+12%",
+  "voice_rate": "+10%",
   "fallback": {
     "topic": "Linux : angle historique",
     "outline": [
