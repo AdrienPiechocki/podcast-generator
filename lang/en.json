@@ -2,6 +2,7 @@
   "name": "English",
   "locale": "en_US",
   "back_reference": "^(?:He|She|It|They|This|That|These|Those|His|Her|Its|Their|Such)\\b",
+  "back_reference_inner": "^(?:\\S+\\s+){1,6}?(?:these|those|this)\\s+(?!year|week|episode|podcast|time)",
   "topics": [
     "Linux",
     "Wayland",

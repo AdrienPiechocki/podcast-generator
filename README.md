@@ -111,7 +111,7 @@ run.bat --lang en "Containerization in critical environments"
 | `podcast.wav` | Synthesized audio |
 | `podcast.vtt` | Subtitles |
 | `podcast_sources.txt` | Web passages given to the model, to check the script against |
-| `podcast_a_verifier.txt` | Sentences with a fact (figure, name, date, claim) the sources do not confirm, and what was done before the audio was made: rewritten, removed or left for you to check. The check misses errors and can change a correct sentence |
+| `podcast_a_verifier.txt` | Sentences with a fact (figure, name, date, claim) the sources do not confirm, and what was done before the audio was made: rewritten, removed (also when the rewrite would change its subject) or left for you to check. The check misses errors and can change a correct sentence |
 | `podcast_archives/<date-time>/` | Text, sources and report of each episode. Never cleaned up automatically |
 
 ---
