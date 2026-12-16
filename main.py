@@ -206,10 +206,18 @@ def fetch_article(url: str) -> str:
         log.debug(f"Lecture impossible de {url} : {e}")
         return ""
 
+def plain_text(text: str) -> str:
+    """Sans accents ni majuscules."""
+    return unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
+
+def names_subject(page: str, names: set[str]) -> bool:
+    """La page cite-t-elle au moins un des noms propres du sujet ? Sans nom propre, rien à exiger."""
+    page = plain_text(page)
+    return not names or any(re.search(rf"\b{re.escape(plain_text(name))}\b", page) for name in names)
+
 def word_stems(text: str) -> set[str]:
     """Début des mots significatifs, sans accents ni majuscules."""
-    plain = unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
-    return {word[:6] for word in re.findall(r"[a-z]{4,}", plain)}
+    return {word[:6] for word in re.findall(r"[a-z]{4,}", plain_text(text))}
 
 # Fin de page sans contenu utile
 APPENDIX = re.compile(r"références|voir aussi|bibliographie|liens externes|references|see also|external links", re.IGNORECASE)
@@ -312,7 +320,9 @@ def search_web(query: str) -> list[dict]:
                 time.sleep(SEARCH_RETRY_DELAY * 2 ** (attempt - 1))
     return []
 
-def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA, max_sources: int = MAX_SOURCES, focus: str = "", wiki_lang: str = "") -> str:
+def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA, max_sources: int = MAX_SOURCES, focus: str = "", wiki_lang: str = "", topic: str = "") -> str:
+    """`topic` : les pages qui ne citent aucun de ses noms propres sont écartées."""
+    names = proper_nouns(topic)
     context_parts = []
     seen = set()
     year = current_date.split()[-1] if current_date else ""
@@ -346,7 +356,12 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
             seen.add(href)
 
             # L'article complet, à défaut l'extrait du moteur de recherche
-            text = relevant_excerpt((articles.get(href) or r.get('body', '')).strip(), f"{query} {focus}")
+            page = (articles.get(href) or r.get('body', '')).strip()
+            # Une page qui ne cite pas le sujet parle d'autre chose : le modèle lui attribuerait son contenu
+            if not names_subject(f"{r.get('title', '')}\n{page}", names):
+                log.debug(f"Page hors sujet, écartée : {href}")
+                continue
+            text = relevant_excerpt(page, f"{query} {focus}")
             if len(text) < 80 or text[:60].lower() in seen:
                 continue
             seen.add(text[:60].lower())
@@ -358,7 +373,7 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
     # Les moteurs refusent parfois tout : Wikipédia prend le relais
     if not context_parts and wiki_lang:
         article = search_wikipedia(query, wiki_lang, seen)
-        if article:
+        if article and names_subject(f"{article[0]}\n{article[2]}", names):
             title, href, text = article
             text = relevant_excerpt(text.strip(), f"{query} {focus}")
             if len(text) >= 80:
@@ -370,17 +385,17 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
         log.warning(f"Aucune source web pour « {query} »")
     return "\n".join(context_parts) if context_parts else default
 
-def get_section_context(query: str, fallback: str, default: str, question: str = "", wiki_lang: str = "") -> str:
+def get_section_context(query: str, fallback: str, default: str, question: str = "", wiki_lang: str = "", topic: str = "") -> str:
     """Documentation d'une partie. Les mots-clés séparés par « ; » donnent une recherche chacun,
     pour que la chose la mieux référencée ne prenne pas toute la place."""
     subjects = [q.strip() for q in query.split(";") if q.strip()][:MAX_SUBJECTS]
     if len(subjects) > 1:
-        contexts = [get_web_context(q, default="", max_sources=MAX_SOURCES_PER_SUBJECT, focus=question, wiki_lang=wiki_lang)
+        contexts = [get_web_context(q, default="", max_sources=MAX_SOURCES_PER_SUBJECT, focus=question, wiki_lang=wiki_lang, topic=topic)
                     for q in subjects]
         found = "\n".join(c for c in contexts if c)
         if found:
             return found
-    return get_web_context(" ".join(subjects), fallback=fallback, default=default, focus=question, wiki_lang=wiki_lang)
+    return get_web_context(" ".join(subjects), fallback=fallback, default=default, focus=question, wiki_lang=wiki_lang, topic=topic)
 
 # ---------------------------
 # 🔧 LLM utilities
@@ -904,7 +919,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     locale = L.get("locale", "en_US")
     date = format_date(now, format='MMMM yyyy', locale=locale).capitalize()
     wiki_lang = locale.split("_")[0]
-    web_data = get_web_context(topic, current_date=date, fallback=seed_topic, wiki_lang=wiki_lang)
+    web_data = get_web_context(topic, current_date=date, fallback=seed_topic, wiki_lang=wiki_lang, topic=topic)
     sources.append(f"=== {topic} ===\n{web_data}")
     system_date = L["prompts"]["system_date"].format(date=date)
     system_prompt = system_date + L["prompts"]["system_data"].format(context=web_data)
@@ -925,7 +940,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         # Chaque partie a sa propre documentation, à défaut celle du sujet
         # L'objectif de chaque partie est fixe, quelle que soit la question posée par le modèle
         role = L["roles"][i]
-        section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section, wiki_lang=wiki_lang)
+        section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section, wiki_lang=wiki_lang, topic=topic)
         sources.append(f"=== {section} ===\n{section_data}")
         section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
         text = generate_section(topic, section, role["goal"], sections, other_sections, L, section_prompt, own_points, other_points)
