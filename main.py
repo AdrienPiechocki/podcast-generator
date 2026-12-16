@@ -42,6 +42,8 @@ log = logging.getLogger(__name__)
 for name in list(logging.Logger.manager.loggerDict):
     if name.split(".")[0] in ("trafilatura", "htmldate", "justext"):
         logging.getLogger(name).setLevel(logging.CRITICAL)
+# Téléchargements parallèles d'un même site : la connexion en trop est fermée, sans conséquence
+logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
 
 @contextmanager  
 def suppress_all_output():
