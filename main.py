@@ -844,6 +844,15 @@ CHECKABLE = re.compile(
     r"|\b(?:deux|trois|quatre|cinq|dix|douze|vingt|cent|mille) fois\b|\b(?:tiers|quart|moitié|double|triple)\b"
     r"|\b(?:two|three|four|five|ten|twelve|twenty|hundred|thousand)(?:fold| times)\b|\b(?:third|quarter|half|twice)\b")
 
+def section_is_documented(question: str, context: str, L: dict) -> bool:
+    """La documentation répond-elle à la question ? Sinon le modèle comble le vide en inventant."""
+    if "section_check" not in L["prompts"]:
+        return True
+    answer = call_llm(L["prompts"]["section_check"].format(question=question, context=context), temperature=0, max_tokens=300)
+    log.debug(f"Partie documentée ? {question} → {answer}")
+    return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
+
+
 def source_windows(sources: str) -> list[str]:
     """Découpe les sources en passages de trois phrases qui se recouvrent."""
     sentences = [s for s in re.split(SENTENCE_END.pattern + r"|\n+", sources) if s.strip()]
@@ -935,15 +944,25 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     sections = []
     processed_sections = []
 
+    # Toute la documentation d'abord : une partie sautée ne doit être annoncée nulle part
+    documented = []
     for i, (section, query, own_points) in enumerate(outline):
-        other_sections = [q for q in questions if q != section]
-        other_points = ", ".join(points for j, (_, _, points) in enumerate(outline) if j != i and points)
-        log.info(msgs["generating_section"].format(i=i + 1, total=len(outline), section=section))
         # Chaque partie a sa propre documentation, à défaut celle du sujet
         # L'objectif de chaque partie est fixe, quelle que soit la question posée par le modèle
         role = L["roles"][i]
         section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section, wiki_lang=wiki_lang, topic=topic)
         sources.append(f"=== {section} ===\n{section_data}")
+        # La première partie présente le sujet : l'épisode ne peut pas s'en passer
+        if i and not section_is_documented(section, section_data, L):
+            log.warning(msgs["skipping_section"].format(section=section))
+            continue
+        documented.append((section, own_points, role, section_data))
+    questions = [section for section, _, _, _ in documented]
+
+    for i, (section, own_points, role, section_data) in enumerate(documented):
+        other_sections = [q for q in questions if q != section]
+        other_points = ", ".join(points for j, (_, points, _, _) in enumerate(documented) if j != i and points)
+        log.info(msgs["generating_section"].format(i=i + 1, total=len(documented), section=section))
         section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
         text = generate_section(topic, section, role["goal"], sections, other_sections, L, section_prompt, own_points, other_points)
         text = drop_repeated_sentences(text, sections)
