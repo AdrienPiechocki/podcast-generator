@@ -897,12 +897,16 @@ def check_figures(content: str, sources: list[str], L: dict) -> list[dict]:
     frequency = Counter(stem for s in stems for stem in s)
 
     doubts = []
-    for paragraph in content.split("\n\n"):
+    announcement = L.get("announcement", "")
+    for position, paragraph in enumerate(content.split("\n\n")):
         sentences = SENTENCE_END.split(paragraph.strip())
         for i, sentence in enumerate(sentences):
             # Seules les phrases à fait vérifiable (chiffre, date, nom propre) sont jugées : le reste
             # (explications générales) coûte un appel au modèle par phrase et ne donne que des fausses alertes
             if len(sentence.split()) < FACT_MIN_WORDS or not CHECKABLE.search(sentence):
+                continue
+            # L'annonce de l'introduction parle de l'épisode : les pages web ne peuvent pas la confirmer
+            if position == 0 and announcement and re.search(announcement, sentence, re.IGNORECASE):
                 continue
             words, values = sentence_stems(sentence), numbers(sentence)
 

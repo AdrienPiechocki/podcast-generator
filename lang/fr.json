@@ -1,6 +1,7 @@
 {
   "name": "Français",
   "locale": "fr_FR",
+  "announcement": "\\bvous (?:comprendrez|saurez|découvrirez|verrez|aurez compris)\\b|\\bà (?:la fin|l['’]issue) de (?:cet épisode|ce podcast)\\b|\\bnous (?:allons (?:comprendre|analyser|voir|explorer|découvrir|décrypter) (?:comment|pourquoi)|analyserons|verrons|comprendrons)\\b",
   "back_reference": "^(?!Il (?:faut|faudra|s'agit|y a|existe)\\b)(?:Il|Elle|Ils|Elles|Cela|Ceci|Ça|Ce|C['’]est|Cette|Cet|Ces|Celui-ci|Celle-ci|Ceux-ci|Celles-ci|Son|Sa|Ses|Leur|Leurs|Ainsi)\\b",
   "back_reference_inner": "^(?:\\S+\\s+){1,6}?(?:ces|cette|cet)\\s+(?!année|semaine|épisode|podcast|fois)",
   "topics": [

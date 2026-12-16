@@ -1,6 +1,7 @@
 {
   "name": "English",
   "locale": "en_US",
+  "announcement": "\\byou(?:['’]ll| will) (?:understand|know|learn|discover|see)\\b|\\bby the end of this (?:episode|podcast)\\b|\\bwe(?:['’]ll| will| are going to) (?:understand|analy[sz]e|see|explore|discover|look at) (?:how|why|the)\\b",
   "back_reference": "^(?:He|She|It|They|This|That|These|Those|His|Her|Its|Their|Such)\\b",
   "back_reference_inner": "^(?:\\S+\\s+){1,6}?(?:these|those|this)\\s+(?!year|week|episode|podcast|time)",
   "topics": [
