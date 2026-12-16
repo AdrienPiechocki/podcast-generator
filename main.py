@@ -69,6 +69,7 @@ SESSION_KEEP_ALIVE = "10m"
 # Documentation et parties déjà écrites : au-delà de la fenêtre, Ollama coupe sans prévenir
 NUM_CTX = 16384
 MAX_RETRIES = 3
+ARCHIVE_DIR = "podcast_archives"
 LANG_DIR = os.path.join(os.path.dirname(__file__), "lang")
 HISTORY_SIZE = 10
 HISTORY_FILE = os.path.join(os.path.dirname(__file__), ".podcast_history.json")
@@ -322,19 +323,30 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
     candidates = [q.strip() for q in (query, query.split(":")[0], fallback) if q.strip()]
     queries = dict.fromkeys([*(f"{q} {year}".strip() for q in candidates), *candidates])
 
+    def usable(href: str) -> bool:
+        parsed = urlparse(href)
+        return (href not in seen and parsed.scheme in ("http", "https")
+                and not any(noise in parsed.netloc for noise in NOISE_DOMAINS))
+
     for search_query in queries:
-        for r in search_web(search_query):
+        if len(context_parts) >= max_sources:
+            break
+        results = search_web(search_query)
+        # Les pages d'un même résultat de recherche sont téléchargées ensemble
+        urls = [u for u in dict.fromkeys(r.get('href', '') for r in results) if usable(u)]
+        with ThreadPoolExecutor(max_workers=max(1, len(urls))) as pool:
+            articles = dict(zip(urls, pool.map(fetch_article, urls)))
+
+        for r in results:
             if len(context_parts) >= max_sources:
                 break
             href = r.get('href', '')
-            parsed = urlparse(href)
-            if (href in seen or parsed.scheme not in ("http", "https")
-                    or any(noise in parsed.netloc for noise in NOISE_DOMAINS)):
+            if not usable(href):
                 continue
             seen.add(href)
 
             # L'article complet, à défaut l'extrait du moteur de recherche
-            text = relevant_excerpt((fetch_article(href) or r.get('body', '')).strip(), f"{query} {focus}")
+            text = relevant_excerpt((articles.get(href) or r.get('body', '')).strip(), f"{query} {focus}")
             if len(text) < 80 or text[:60].lower() in seen:
                 continue
             seen.add(text[:60].lower())
@@ -353,7 +365,7 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
                 context_parts.append(f"Titre: {title}\nSource: {href}\n{text}\n")
 
     if context_parts:
-        log.info(f"Sources web retenues : {len(context_parts)}")
+        log.debug(f"Sources web retenues : {len(context_parts)}")
     else:
         log.warning(f"Aucune source web pour « {query} »")
     return "\n".join(context_parts) if context_parts else default
@@ -508,7 +520,7 @@ def title_on_theme(title: str, theme: str, L: dict) -> bool:
     if "title_theme_check" not in L["prompts"]:
         return True
     answer = call_llm(L["prompts"]["title_theme_check"].format(title=title, theme=theme), temperature=0)
-    log.info(f"Titre dans le thème ? {answer}")
+    log.debug(f"Titre dans le thème ? {answer}")
     return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
 
 
@@ -591,7 +603,7 @@ def question_on_topic(question: str, topic: str, L: dict) -> bool:
     if "outline_check" not in L["prompts"]:
         return True
     answer = call_llm(L["prompts"]["outline_check"].format(question=question, topic=topic), temperature=0, max_tokens=200)
-    log.info(f"Question dans le sujet ? {answer}")
+    log.debug(f"Question dans le sujet ? {answer}")
     return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
 
 # ---------------------------
@@ -658,7 +670,7 @@ def drop_repeated_sentences(text: str, previous_texts: list[str], share: float =
             total = weight(stems)
             if (len(stems) >= MIN_SENTENCE_STEMS and total
                     and any(weight(stems & other) / total >= share for other in said)):
-                log.info(f"Redite retirée : {sentence}")
+                log.debug(f"Redite retirée : {sentence}")
                 continue
             kept.append(sentence)
             said.append(stems)
@@ -696,7 +708,7 @@ def remove_repeated_passages(sections: list[str], L: dict) -> list[str]:
     chosen = {int(n) for n in re.findall(r"\d+", extract_tag(raw, "D") or "")}
     if not chosen or len(chosen) > number * MAX_REPEAT_SHARE:
         if chosen:
-            log.warning(f"Relecture ignorée : {len(chosen)} phrases sur {number} désignées")
+            log.debug(f"Relecture ignorée : {len(chosen)} phrases sur {number} désignées")
         return sections
 
     result, number = [], 0
@@ -705,7 +717,7 @@ def remove_repeated_passages(sections: list[str], L: dict) -> list[str]:
         for sentence in sentences:
             number += 1
             if number in chosen:
-                log.info(f"Redite retirée par relecture : {sentence}")
+                log.debug(f"Redite retirée par relecture : {sentence}")
             else:
                 kept.append(sentence)
         # Une partie jamais vidée : on la garde telle quelle plutôt que de perdre un passage entier
@@ -744,11 +756,11 @@ def generate_section(topic: str, section: str, goal: str, previous_texts: list[s
     subject = " ".join([topic, section, *other_sections])
     repeated = repeated_names(content, previous_texts, subject)
     if len(repeated) <= MAX_REPEATED_NAMES:
-        log.info(L["log_messages"]["log_verify_ok"].format(section=section))
+        log.debug(L["log_messages"]["log_verify_ok"].format(section=section))
         return content
 
     violations_str = ", ".join(repeated)
-    log.warning(L["log_messages"]["log_verify_fail"].format(section=section, violations=violations_str))
+    log.debug(L["log_messages"]["log_verify_fail"].format(section=section, violations=violations_str))
     regen_prompt = L["prompts"]["section_regenerate"].format(**base_prompt_kwargs, violations=violations_str)
     raw = call_llm(regen_prompt, system_prompt, temperature=0.6, max_tokens=1600)
     rewritten = extract_tag(raw, "P") or clean_text(raw)
@@ -871,7 +883,7 @@ def check_figures(content: str, sources: list[str], L: dict) -> list[tuple[str, 
                 reason = re.sub(r"\[([^\]/]{1,20})\][^\[]*\[/[^\]]{0,20}\]|\[[^\]]{0,20}\]", "", answer).strip()
                 # Une seule phrase d'explication : ce que le modèle ajoute après (« 12/12 », un chiffre seul…) est parasite
                 reason = next((p.strip() for p in re.split(r"\n\s*\n", reason) if p.strip()), "")
-                log.warning(f"Fait à vérifier : {sentence}")
+                log.debug(f"Fait à vérifier : {sentence}")
                 doubts.append((sentence, reason))
     return doubts
 
@@ -900,8 +912,8 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     log.info(msgs["generating_outline"])
     outline = generate_outline(topic, L, system_prompt, seed_topic)
     questions = [question for question, _, _ in outline]
-    log.info(f"Outline: {questions}")
-    log.info(f"Notions par partie : {[points for _, _, points in outline]}")
+    log.debug(f"Outline: {questions}")
+    log.debug(f"Notions par partie : {[points for _, _, points in outline]}")
 
     sections = []
     processed_sections = []
@@ -1146,7 +1158,7 @@ def create_podcast(
 
     def check():
         try:
-            log.info(msgs.get("checking_figures", "Checking figures..."))
+            log.info(msgs.get("checking_figures", "Checking facts..."))
             return check_figures(content, sources, L)
         finally:
             unload_model()
@@ -1170,10 +1182,18 @@ def create_podcast(
         # Le .wav en dernier : sa présence signale que tout est prêt
         os.replace(tmp_text, text_file)
         os.replace(tmp_srt, srt_path)
-        with open(os.path.join(output_dir, "podcast_sources.txt"), "w", encoding="utf-8") as f:
-            f.write("\n\n".join(sources))
-        with open(os.path.join(output_dir, "podcast_a_verifier.txt"), "w", encoding="utf-8") as f:
-            f.write(figures_report(doubts, L))
+        records = {"podcast_sources.txt": "\n\n".join(sources),
+                   "podcast_a_verifier.txt": figures_report(doubts, L)}
+        for name, record in records.items():
+            with open(os.path.join(output_dir, name), "w", encoding="utf-8") as f:
+                f.write(record)
+        # Chaque épisode garde les siens : le suivant écrase ceux du dossier
+        records["podcast_text.txt"] = f"LANG: {lang.upper()}\nTOPIC: {topic}\n\n{content}"
+        archive = os.path.join(output_dir, ARCHIVE_DIR, datetime.now().strftime("%Y%m%d-%H%M%S"))
+        os.makedirs(archive, exist_ok=True)
+        for name, record in records.items():
+            with open(os.path.join(archive, name), "w", encoding="utf-8") as f:
+                f.write(record)
         os.replace(tmp_audio, audio_path)
     finally:
         for path in (tmp_text, tmp_audio, tmp_srt):
