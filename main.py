@@ -858,6 +858,12 @@ FIGURE_PASSAGES = 4
 FIX_PASSAGES = 12
 # Au-delà de cette part de mots nouveaux, la « correction » parle d'autre chose que la phrase
 MAX_NEW_WORDS = 0.5
+# Une partie sans documentation reçoit d'autres questions avant d'être abandonnée
+REPLACEMENT_TRIES = 2
+# Faits que la documentation doit apporter à une question : compter est plus stable qu'un oui ou non
+MIN_SECTION_FACTS = 3
+# Documentation cumulée donnée au modèle : au-delà, elle ne tient plus dans son contexte
+MAX_CONTEXT_CHARS = 16000
 FACT_MIN_WORDS = 5
 # Un chiffre, une quantité en lettres, ou un mot capitalisé qui ne débute pas la phrase (nom propre)
 CHECKABLE = re.compile(
@@ -869,9 +875,58 @@ def section_is_documented(question: str, context: str, L: dict) -> bool:
     """La documentation répond-elle à la question ? Sinon le modèle comble le vide en inventant."""
     if "section_check" not in L["prompts"]:
         return True
-    answer = call_llm(L["prompts"]["section_check"].format(question=question, context=context), temperature=0, max_tokens=300)
-    log.debug(f"Partie documentée ? {question} → {answer}")
-    return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
+    answer = call_llm(L["prompts"]["section_check"].format(question=question, context=context), temperature=0, max_tokens=500)
+    facts = extract_tag_list(answer, "F")
+    log.debug(f"Partie documentée ? {question} → {len(facts)} faits : {facts}")
+    return len(facts) >= MIN_SECTION_FACTS
+
+
+def merge_pages(*contexts: str) -> str:
+    """Réunit des documentations sans répéter un passage, dans la limite du contexte du modèle."""
+    pages = dict.fromkeys(p.strip() for c in contexts for p in re.split(r"(?m)^(?=Titre: )", c) if p.strip().startswith("Titre: "))
+    kept, used = [], 0
+    for page in pages:
+        if used + len(page) <= MAX_CONTEXT_CHARS:
+            kept.append(page + "\n")
+            used += len(page)
+    return "\n".join(kept)
+
+
+def document_section(topic: str, part: tuple[str, str, str], role: dict, others: list[str], gathered: list[str], web_data: str, wiki_lang: str, L: dict, required: bool = False) -> Optional[tuple[str, str, str]]:
+    """(question, notions, documentation) d'une partie, ou None si rien ne la documente.
+    Avant d'abandonner : une seconde recherche, puis d'autres questions tirées de ce qui a été trouvé."""
+    question, query, points = part
+    subject = " ".join(sorted(proper_nouns(topic))) or topic.split(':')[0].strip()
+    search = dict(default=web_data, wiki_lang=wiki_lang, topic=topic)
+    data = get_section_context(query, fallback=f"{subject} {role['search']}", question=question, **search)
+    if required or section_is_documented(question, data, L):
+        return question, points, data
+
+    # Les moteurs ne rendent pas deux fois les mêmes pages : une autre formulation en trouve d'autres
+    more = get_web_context(f"{subject} {role['search']}", default="", focus=question, wiki_lang=wiki_lang, topic=topic)
+    if more:
+        data = merge_pages(more, data)
+        if section_is_documented(question, data, L):
+            return question, points, data
+
+    if "section_replacement" not in L["prompts"]:
+        return None
+    rejected = [question]
+    for _ in range(REPLACEMENT_TRIES):
+        available = merge_pages(data, *gathered, web_data)
+        prompt = L["prompts"]["section_replacement"].format(
+            topic=topic, goal=role["goal"], others="\n".join(f"- {q}" for q in others),
+            rejected="\n".join(f"- {q}" for q in rejected), context=available)
+        proposed = parse_outline(call_llm(prompt, temperature=0.3, max_tokens=300), topic)[:1]
+        if not proposed:
+            continue
+        question, query, points = proposed[0]
+        data = merge_pages(get_section_context(query, fallback=f"{subject} {role['search']}", question=question, **{**search, "default": ""}), available)
+        if question_on_topic(question, topic, L) and section_is_documented(question, data, L):
+            log.info(L["log_messages"]["replacing_section"].format(section=question))
+            return question, points, data
+        rejected.append(question)
+    return None
 
 
 def source_windows(sources: str) -> list[str]:
@@ -1020,16 +1075,19 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
 
     # Toute la documentation d'abord : une partie sautée ne doit être annoncée nulle part
     documented = []
-    for i, (section, query, own_points) in enumerate(outline):
-        # Chaque partie a sa propre documentation, à défaut celle du sujet
+    gathered: list[str] = []
+    for i, part in enumerate(outline):
         # L'objectif de chaque partie est fixe, quelle que soit la question posée par le modèle
         role = L["roles"][i]
-        section_data = get_section_context(query, fallback=f"{topic.split(':')[0].strip()} {role['search']}", default=web_data, question=section, wiki_lang=wiki_lang, topic=topic)
-        sources.append(f"=== {section} ===\n{section_data}")
+        others = [section for section, _, _, _ in documented] + [q for q, _, _ in outline[i + 1:]]
         # La première partie présente le sujet : l'épisode ne peut pas s'en passer
-        if i and not section_is_documented(section, section_data, L):
-            log.warning(msgs["skipping_section"].format(section=section))
+        found = document_section(topic, part, role, others, gathered, web_data, wiki_lang, L, required=not i)
+        if not found:
+            log.warning(msgs["skipping_section"].format(section=part[0]))
             continue
+        section, own_points, section_data = found
+        sources.append(f"=== {section} ===\n{section_data}")
+        gathered.append(section_data)
         documented.append((section, own_points, role, section_data))
     questions = [section for section, _, _, _ in documented]
 
