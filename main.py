@@ -11,6 +11,7 @@ import sys
 import time
 import math
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import quote, unquote, urlencode, urlparse
@@ -23,6 +24,7 @@ from babel.dates import format_date
 from contextlib import contextmanager
 from functools import lru_cache
 from collections import Counter
+from xml.sax.saxutils import escape
 
 # ---------------------------
 # 🪵 Logging
@@ -1000,16 +1002,64 @@ def resume_section(text: str, L: dict) -> dict:
 # ---------------------------
 # 🔊 Generate TTS
 # ---------------------------
+# Requêtes simultanées au service de voix, et essais par texte
+TTS_PARALLEL = 6
+TTS_ATTEMPTS = 3
+# Des textes courts, pour que la synthèse se répartisse entre les requêtes
+TTS_MAX_BYTES = 900
+# L'audio d'edge-tts est un MP3 à débit constant : sa durée se déduit de sa taille
+TTS_BYTES_PER_SECOND = 48_000 // 8
+
+def split_for_tts(text: str) -> list[str]:
+    """Des blocs de phrases entières, jamais à cheval sur deux paragraphes :
+    les raccords tombent là où la voix marque déjà une pause."""
+    pieces = []
+    for paragraph in re.split(r"\n\s*\n", text):
+        current = ""
+        for sentence in SENTENCE_END.split(paragraph.strip()):
+            joined = f"{current} {sentence}".strip()
+            if current and len(escape(joined).encode()) > TTS_MAX_BYTES:
+                pieces.append(current)
+                current = sentence
+            else:
+                current = joined
+        if current:
+            pieces.append(current)
+    return pieces
+
+async def synthesize_all(texts: list[str], voice: str, rate: str) -> list[list[dict]]:
+    """Les fragments edge-tts de chaque texte, dans l'ordre des textes.
+    Le service fournit l'audio à peine plus vite que la lecture : on lui envoie plusieurs textes à la fois."""
+    slots = asyncio.Semaphore(TTS_PARALLEL)
+
+    async def one(text):
+        async with slots:
+            for attempt in range(1, TTS_ATTEMPTS + 1):
+                try:
+                    return [chunk async for chunk in edge_tts.Communicate(text, voice, rate=rate).stream()]
+                except Exception as e:
+                    if attempt == TTS_ATTEMPTS:
+                        raise
+                    log.warning(f"Synthèse vocale à refaire ({attempt}/{TTS_ATTEMPTS}) : {e}")
+                    await asyncio.sleep(2 * attempt)
+
+    return await asyncio.gather(*map(one, texts))
+
+
 async def generate_audio_and_subs(text, voice, audio_path, srt_path, rate="+0%"):
-    communicate = edge_tts.Communicate(text, voice, rate=rate)
+    spoken = await synthesize_all(split_for_tts(text), voice, rate)
     submaker = edge_tts.SubMaker()
+    written = 0
 
     with open(audio_path, "wb") as f:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                f.write(chunk["data"])
-            elif chunk["type"] in ["WordBoundary", "SentenceBoundary"]:
-                submaker.feed(chunk)
+        for chunks in spoken:
+            # Les sous-titres de ce bloc commencent là où finit l'audio déjà écrit (unité : 100 ns)
+            start = written * 10_000_000 // TTS_BYTES_PER_SECOND
+            for chunk in chunks:
+                if chunk["type"] == "audio":
+                    written += f.write(chunk["data"])
+                elif chunk["type"] in ["WordBoundary", "SentenceBoundary"]:
+                    submaker.feed({**chunk, "offset": chunk["offset"] + start})
 
     subtitles = submaker.get_srt()
 
@@ -1076,11 +1126,9 @@ def create_podcast(
         log.info(f"\n🎯 Topic: {topic}\n")
         log.info(msgs["generating_content"])
         content = clean_text(generate_full_content(topic, L, seed_topic or "", sources))
-        log.info(msgs.get("checking_figures", "Checking figures..."))
-        doubts = check_figures(content, sources, L)
-    finally:
-        # Libère la mémoire avant la synthèse vocale, même en cas d'échec
+    except BaseException:
         unload_model()
+        raise
 
     output_dir = "/app/output" if os.path.isdir("/app/output") else "."
     text_file = os.path.join(output_dir, "podcast_text.txt")
@@ -1089,15 +1137,35 @@ def create_podcast(
     srt_path = os.path.join(output_dir, "podcast.vtt")
     tmp_text, tmp_audio, tmp_srt = (os.path.join(output_dir, f"podcast.tmp.{ext}") for ext in ("txt", "wav", "vtt"))
 
+    def speak():
+        log.info(msgs["generating_audio"])
+        if local_voice:
+            generate_audio_and_subs_local(content, tmp_audio, tmp_srt)
+        else:
+            asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt, L.get("voice_rate", "+0%")))
+
+    def check():
+        try:
+            log.info(msgs.get("checking_figures", "Checking figures..."))
+            return check_figures(content, sources, L)
+        finally:
+            unload_model()
+
+    local_voice = voix_perso.enabled() and lang == "fr"
     try:
         with open(tmp_text, "w", encoding="utf-8") as f:
             f.write(f"LANG: {lang.upper()}\nTOPIC: {topic}\n\n{content}")
 
-        log.info(msgs["generating_audio"])
-        if voix_perso.enabled() and lang == "fr":
-            generate_audio_and_subs_local(content, tmp_audio, tmp_srt)
+        if local_voice:
+            # La voix locale a besoin de la mémoire du modèle : l'un après l'autre
+            doubts = check()
+            speak()
         else:
-            asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt, L.get("voice_rate", "+0%")))
+            # Le contrôle des faits ne modifie pas le texte : il se fait pendant la synthèse
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                audio = pool.submit(speak)
+                doubts = check()
+                audio.result()
 
         # Le .wav en dernier : sa présence signale que tout est prêt
         os.replace(tmp_text, text_file)
