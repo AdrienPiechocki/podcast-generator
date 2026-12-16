@@ -3,3 +3,4 @@ edge-tts
 ddgs
 trafilatura
 babel
+pysocks
