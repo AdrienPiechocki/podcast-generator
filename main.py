@@ -848,6 +848,8 @@ def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, sys
 # 🔎 Fact check
 # ---------------------------
 FIGURE_PASSAGES = 4
+# La correction en lit davantage : le fait que le contrôle n'a pas vu est parfois plus loin
+FIX_PASSAGES = 12
 FACT_MIN_WORDS = 5
 # Un chiffre, une quantité en lettres, ou un mot capitalisé qui ne débute pas la phrase (nom propre)
 CHECKABLE = re.compile(
@@ -876,9 +878,9 @@ def figure_in(disputed: str, sentence: str) -> bool:
         return bool(values & numbers(sentence))
     return disputed.lower() in sentence.lower() or bool(sentence_stems(disputed) & sentence_stems(sentence))
 
-def check_figures(content: str, sources: list[str], L: dict) -> list[tuple[str, str]]:
-    """Phrases dont un fait (chiffre, nom, date, affirmation) n'est pas confirmé par les sources : (phrase, explication).
-    Rien n'est retiré du texte : le contrôle se trompe parfois."""
+def check_figures(content: str, sources: list[str], L: dict) -> list[dict]:
+    """Phrases dont un fait (chiffre, nom, date, affirmation) n'est pas confirmé par les sources,
+    avec ce qu'il faut pour les corriger."""
     windows = source_windows("\n\n".join(sources))
     if "figure_check" not in L["prompts"] or not windows:
         return []
@@ -900,12 +902,14 @@ def check_figures(content: str, sources: list[str], L: dict) -> list[tuple[str, 
             def score(k: int) -> float:
                 return sum(math.log(len(windows) / frequency[w]) for w in words & stems[k]) + 8 * len(values & figures[k])
 
-            best = sorted(range(len(windows)), key=score, reverse=True)[:FIGURE_PASSAGES]
-            prompt = L["prompts"]["figure_check"].format(
+            ranked = sorted(range(len(windows)), key=score, reverse=True)
+            best = ranked[:FIGURE_PASSAGES]
+            asked = dict(
                 passages="\n---\n".join(windows[k] for k in best),
                 context=" ".join(sentences[max(0, i - 2):i]) or "-",
                 sentence=sentence,
             )
+            prompt = L["prompts"]["figure_check"].format(**asked)
             try:
                 answer = call_llm(prompt, temperature=0, max_tokens=300)
             except GenerationError as e:
@@ -921,13 +925,53 @@ def check_figures(content: str, sources: list[str], L: dict) -> list[tuple[str, 
                 # Une seule phrase d'explication : ce que le modèle ajoute après (« 12/12 », un chiffre seul…) est parasite
                 reason = next((p.strip() for p in re.split(r"\n\s*\n", reason) if p.strip()), "")
                 log.debug(f"Fait à vérifier : {sentence}")
-                doubts.append((sentence, reason))
+                following = sentences[i + 1] if i + 1 < len(sentences) else ""
+                wider = "\n---\n".join(windows[k] for k in ranked[:FIX_PASSAGES])
+                doubts.append({**asked, "passages": wider, "reason": reason, "following": following, "alone": len(sentences) == 1})
     return doubts
 
-def figures_report(doubts: list[tuple[str, str]], L: dict) -> str:
+def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
+    """Corrige ou retire les phrases signalées. Retourne le texte et, pour chacune,
+    (phrase d'origine, reproche, nouvelle phrase : vide si retirée, None si laissée telle quelle)."""
+    known = numbers("\n".join(sources))
+    back_reference = L.get("back_reference", "")
+    changes = []
+    for doubt in doubts:
+        sentence, reason, new = doubt["sentence"], doubt["reason"], None
+        try:
+            prompt = L["prompts"]["figure_fix"].format(**{k: doubt[k] for k in ("passages", "context", "sentence", "reason")})
+            answer = call_llm(prompt, temperature=0, max_tokens=400)
+        except GenerationError as e:
+            log.warning(f"Phrase non corrigée ({e}) : {sentence}")
+            answer = ""
+        rewritten = clean_text(extract_tag(answer, "C") or "").strip()
+        if re.search(r"\[(SUPPRIMER|DELETE)\]", answer, re.IGNORECASE):
+            # La retirer ne doit ni vider un paragraphe ni laisser un renvoi sans personne
+            if not doubt["alone"] and not (back_reference and re.match(back_reference, doubt["following"])):
+                new = ""
+        # Une réécriture qui apporte un chiffre inconnu ou qui s'étale invente à son tour
+        elif (rewritten and rewritten != sentence and not numbers(rewritten) - numbers(sentence) - known
+                and len(rewritten) <= 1.5 * len(sentence) + 50):
+            new = rewritten
+        elif re.search(r"\[OK\]", answer):
+            log.debug(f"Fausse alerte : {sentence}")
+            continue
+        if new is not None:
+            pattern = re.escape(sentence) + ("" if new else r"[ \t]*")
+            content = re.sub(pattern, lambda _: new, content, count=1)
+        log.debug(f"Vérification : « {sentence} » → {new!r}")
+        changes.append((sentence, reason, new))
+    return content.strip(), changes
+
+def figures_report(changes: list[tuple[str, str, Optional[str]]], L: dict) -> str:
     msgs = L["log_messages"]
-    lines = [msgs.get("figures_report_title", "Facts to check")]
-    lines += [f"- {sentence}\n  → {reason}" for sentence, reason in doubts] or [msgs.get("figures_report_none", "-")]
+    lines = [msgs.get("figures_report_title", "Fact check changes")]
+    for sentence, reason, new in changes:
+        outcome = (msgs["report_kept"] if new is None else
+                   msgs["report_fixed"].format(new=new) if new else msgs["report_removed"])
+        lines.append(f"- {sentence}\n  → {reason}\n  → {outcome}")
+    if not changes:
+        lines.append(msgs.get("figures_report_none", "-"))
     return "\n\n".join(lines) + "\n"
 
 # ---------------------------
@@ -1196,6 +1240,8 @@ def create_podcast(
     srt_path = os.path.join(output_dir, "podcast.vtt")
     tmp_text, tmp_audio, tmp_srt = (os.path.join(output_dir, f"podcast.tmp.{ext}") for ext in ("txt", "wav", "vtt"))
 
+    local_voice = voix_perso.enabled() and lang == "fr"
+
     def speak():
         log.info(msgs["generating_audio"])
         if local_voice:
@@ -1203,34 +1249,23 @@ def create_podcast(
         else:
             asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt, L.get("voice_rate", "+0%")))
 
-    def check():
+    try:
+        # La vérification corrige le texte : la voix vient après. Elle libère aussi le modèle.
         try:
             log.info(msgs.get("checking_figures", "Checking facts..."))
-            return check_figures(content, sources, L)
+            content, changes = fix_figures(content, check_figures(content, sources, L), sources, L)
         finally:
             unload_model()
 
-    local_voice = voix_perso.enabled() and lang == "fr"
-    try:
         with open(tmp_text, "w", encoding="utf-8") as f:
             f.write(f"LANG: {lang.upper()}\nTOPIC: {topic}\n\n{content}")
-
-        if local_voice:
-            # La voix locale a besoin de la mémoire du modèle : l'un après l'autre
-            doubts = check()
-            speak()
-        else:
-            # Le contrôle des faits ne modifie pas le texte : il se fait pendant la synthèse
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                audio = pool.submit(speak)
-                doubts = check()
-                audio.result()
+        speak()
 
         # Le .wav en dernier : sa présence signale que tout est prêt
         os.replace(tmp_text, text_file)
         os.replace(tmp_srt, srt_path)
         records = {"podcast_sources.txt": "\n\n".join(sources),
-                   "podcast_a_verifier.txt": figures_report(doubts, L)}
+                   "podcast_a_verifier.txt": figures_report(changes, L)}
         for name, record in records.items():
             with open(os.path.join(output_dir, name), "w", encoding="utf-8") as f:
                 f.write(record)
