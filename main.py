@@ -821,7 +821,10 @@ def generate_intro(topic: str, outline: list[str], body: list[str], L: dict, sys
 NUMBER = re.compile(r"\d+(?:(?:[.,]|\s(?=\d{3}(?!\d)))\d+)*")
 
 def numbers(text: str) -> set[str]:
-    return {re.sub(r"\s", "", n).replace(",", ".") for n in NUMBER.findall(text)}
+    """Nombres sous une même forme, que la source soit en français ou en anglais : « 151 000 » et
+    « 151,000 » sont égaux, « 67,83 » et « 67.83 » aussi."""
+    # Trois chiffres après un séparateur : des milliers ; sinon, des décimales
+    return {re.sub(r"[\s.,](?=\d{3}(?!\d))", "", n).replace(",", ".") for n in NUMBER.findall(text)}
 
 def drop_unsupported_figures(intro: str, body: list[str]) -> str:
     """Retire les phrases de l'intro qui citent un nombre absent des parties."""
