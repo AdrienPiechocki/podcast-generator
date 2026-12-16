@@ -1,6 +1,7 @@
 {
   "name": "English",
   "locale": "en_US",
+  "back_reference": "^(?:He|She|It|They|This|That|These|Those|His|Her|Its|Their|Such)\\b",
   "topics": [
     "Linux",
     "Wayland",

@@ -1,6 +1,7 @@
 {
   "name": "Français",
   "locale": "fr_FR",
+  "back_reference": "^(?!Il (?:faut|faudra|s'agit|y a|existe)\\b)(?:Il|Elle|Ils|Elles|Cela|Ceci|Ça|Ce|C['’]est|Cette|Cet|Ces|Celui-ci|Celle-ci|Ceux-ci|Celles-ci|Son|Sa|Ses|Leur|Leurs|Ainsi)\\b",
   "topics": [
     "Linux",
     "Wayland",

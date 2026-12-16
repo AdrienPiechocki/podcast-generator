@@ -668,7 +668,18 @@ def sentence_stems(sentence: str) -> set[str]:
     plain = unicodedata.normalize("NFKD", sentence.lower()).encode("ascii", "ignore").decode()
     return {word[:5] for word in re.findall(r"[a-z]{4,}", plain)}
 
-def drop_repeated_sentences(text: str, previous_texts: list[str], share: float = REPEATED_SENTENCE_SHARE) -> str:
+def keep_antecedents(sentences: list[str], dropped: set[int], back_reference: str) -> list[str]:
+    """Les phrases qui restent. Une redite est gardée quand la suivante renvoie à elle (« Il », « Cette
+    victoire ») : mieux vaut répéter que laisser un renvoi sans personne."""
+    dropped = set(dropped)
+    # De la fin vers le début : une phrase reprise peut elle-même renvoyer à la précédente
+    for i in range(len(sentences) - 2, -1, -1):
+        if back_reference and i + 1 not in dropped and re.match(back_reference, sentences[i + 1]):
+            dropped.discard(i)
+    return [s for i, s in enumerate(sentences) if i not in dropped]
+
+
+def drop_repeated_sentences(text: str, previous_texts: list[str], share: float = REPEATED_SENTENCE_SHARE, back_reference: str = "") -> str:
     """Retire les phrases qui redisent presque mot pour mot une phrase précédente.
     Les reformulations passent au travers."""
     said = [sentence_stems(s) for t in previous_texts for s in SENTENCE_END.split(t)]
@@ -681,24 +692,26 @@ def drop_repeated_sentences(text: str, previous_texts: list[str], share: float =
 
     kept_paragraphs = []
     for paragraph in paragraphs:
-        kept = []
-        for sentence in paragraph:
+        dropped = set()
+        for i, sentence in enumerate(paragraph):
             stems = sentence_stems(sentence)
             total = weight(stems)
             if (len(stems) >= MIN_SENTENCE_STEMS and total
                     and any(weight(stems & other) / total >= share for other in said)):
-                log.debug(f"Redite retirée : {sentence}")
+                dropped.add(i)
                 continue
-            kept.append(sentence)
             said.append(stems)
+        kept = keep_antecedents(paragraph, dropped, back_reference)
+        for sentence in (s for s in paragraph if s not in kept):
+            log.debug(f"Redite retirée : {sentence}")
         if kept:
             kept_paragraphs.append(" ".join(kept))
     return "\n\n".join(kept_paragraphs)
 
 
-def drop_repeats_keeping_some(text: str, previous_texts: list[str]) -> str:
+def drop_repeats_keeping_some(text: str, previous_texts: list[str], back_reference: str = "") -> str:
     """Passe finale : sans repli, un texte entièrement redit disparaîtrait de l'épisode."""
-    return drop_repeated_sentences(text, previous_texts, FINAL_REPEATED_SENTENCE_SHARE) or text
+    return drop_repeated_sentences(text, previous_texts, FINAL_REPEATED_SENTENCE_SHARE, back_reference) or text
 
 
 # Au-delà de cette part de phrases, la réponse du modèle est jugée suspecte et ignorée
@@ -730,13 +743,11 @@ def remove_repeated_passages(sections: list[str], L: dict) -> list[str]:
 
     result, number = [], 0
     for sentences in parts:
-        kept = []
-        for sentence in sentences:
-            number += 1
-            if number in chosen:
-                log.debug(f"Redite retirée par relecture : {sentence}")
-            else:
-                kept.append(sentence)
+        dropped = {i for i in range(len(sentences)) if number + i + 1 in chosen}
+        number += len(sentences)
+        kept = keep_antecedents(sentences, dropped, L.get("back_reference", ""))
+        for sentence in (s for s in sentences if s not in kept):
+            log.debug(f"Redite retirée par relecture : {sentence}")
         # Une partie jamais vidée : on la garde telle quelle plutôt que de perdre un passage entier
         result.append(" ".join(kept) if kept else " ".join(sentences))
     return result
@@ -965,7 +976,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         log.info(msgs["generating_section"].format(i=i + 1, total=len(documented), section=section))
         section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
         text = generate_section(topic, section, role["goal"], sections, other_sections, L, section_prompt, own_points, other_points)
-        text = drop_repeated_sentences(text, sections)
+        text = drop_repeated_sentences(text, sections, back_reference=L.get("back_reference", ""))
         sections.append(text)
         points = resume_section(text, L)
         processed_sections.append(points)
@@ -980,8 +991,8 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
 
     # Passe finale : le corps fait foi, l'intro et la conclusion perdent ce qu'il a déjà dit
     # (la conclusion aussi ce que dit l'intro)
-    conclusion = drop_repeats_keeping_some(conclusion, [intro, *sections])
-    intro = drop_repeats_keeping_some(intro, sections)
+    conclusion = drop_repeats_keeping_some(conclusion, [intro, *sections], L.get("back_reference", ""))
+    intro = drop_repeats_keeping_some(intro, sections, L.get("back_reference", ""))
     sections.insert(0, intro)
     sections.append(conclusion)
 
