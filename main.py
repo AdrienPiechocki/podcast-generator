@@ -224,6 +224,14 @@ def word_stems(text: str) -> set[str]:
 # Fin de page sans contenu utile
 APPENDIX = re.compile(r"références|voir aussi|bibliographie|liens externes|references|see also|external links", re.IGNORECASE)
 
+def search_keywords(text: str) -> str:
+    """Les mots utiles d'un titre, noms propres en tête : « Qu'est-ce que X, le logiciel ? » → « X logiciel »."""
+    names = proper_nouns(text)
+    filler = word_stems(FILLER_WORDS)
+    words = [w for w in re.findall(r"[^\W\d_]{3,}", text) if w in names or (len(w) > 3 and word_stems(w) - filler)]
+    return " ".join(dict.fromkeys(sorted(words, key=lambda w: w not in names)))
+
+
 def relevant_excerpt(text: str, focus: str, limit: int = MAX_SOURCE_CHARS) -> str:
     """Passages d'une page qui répondent le mieux à la recherche, dans l'ordre de la page.
     Le début seul s'arrête souvent avant le sujet."""
@@ -374,12 +382,15 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
 
     # Les moteurs refusent parfois tout : Wikipédia prend le relais
     if not context_parts and wiki_lang:
-        article = search_wikipedia(query, wiki_lang, seen)
-        if article and names_subject(f"{article[0]}\n{article[2]}", names):
-            title, href, text = article
-            text = relevant_excerpt(text.strip(), f"{query} {focus}")
-            if len(text) >= 80:
-                context_parts.append(f"Titre: {title}\nSource: {href}\n{text}\n")
+        # Wikipédia cherche les premiers mots : ceux d'un titre en forme de question ne disent rien
+        for wiki_query in dict.fromkeys(q for q in (query, search_keywords(query)) if q):
+            article = search_wikipedia(wiki_query, wiki_lang, seen)
+            if article and names_subject(f"{article[0]}\n{article[2]}", names):
+                title, href, text = article
+                text = relevant_excerpt(text.strip(), f"{query} {focus}")
+                if len(text) >= 80:
+                    context_parts.append(f"Titre: {title}\nSource: {href}\n{text}\n")
+                    break
 
     if context_parts:
         log.debug(f"Sources web retenues : {len(context_parts)}")
@@ -1006,7 +1017,7 @@ def changes_subject(sentence: str, rewritten: str) -> bool:
     return bool(stems) and len(stems - sentence_stems(sentence)) / len(stems) > MAX_NEW_WORDS
 
 
-def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
+def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict, prompt_name: str = "figure_fix") -> tuple[str, list[tuple[str, str, Optional[str]]]]:
     """Corrige ou retire les phrases signalées. Retourne le texte et, pour chacune,
     (phrase d'origine, reproche, nouvelle phrase : vide si retirée, None si laissée telle quelle)."""
     known = numbers("\n".join(sources))
@@ -1015,12 +1026,17 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
     for doubt in doubts:
         sentence, reason, new = doubt["sentence"], doubt["reason"], None
         try:
-            prompt = L["prompts"]["figure_fix"].format(**{k: doubt[k] for k in ("passages", "context", "sentence", "reason")})
+            prompt = L["prompts"][prompt_name].format(**{k: doubt[k] for k in ("passages", "context", "sentence", "reason")})
             answer = call_llm(prompt, temperature=0, max_tokens=400)
         except GenerationError as e:
             log.warning(f"Phrase non corrigée ({e}) : {sentence}")
             answer = ""
         rewritten = clean_text(extract_tag(answer, "C") or "").strip()
+        if rewritten:
+            # Une phrase amputée de son début revient sans majuscule ni point
+            rewritten = rewritten[0].upper() + rewritten[1:]
+            if rewritten[-1] not in ".!?…":
+                rewritten += "."
         off_subject = bool(rewritten) and changes_subject(sentence, rewritten)
         if off_subject or re.search(r"\[(SUPPRIMER|DELETE)\]", answer, re.IGNORECASE):
             # La retirer ne doit ni vider un paragraphe ni laisser un renvoi sans personne
@@ -1051,18 +1067,55 @@ def figures_report(changes: list[tuple[str, str, Optional[str]]], L: dict) -> st
         lines.append(msgs.get("figures_report_none", "-"))
     return "\n\n".join(lines) + "\n"
 
+def review_text(text: str, documentation: str, L: dict, changes: list) -> str:
+    """Relecture phrase par phrase face à la documentation, pour les ajouts sans chiffre ni nom propre que
+    la vérification des faits ne juge pas. Ajoute à `changes` ce qui a été corrigé, retiré ou laissé."""
+    if "grounding_check" not in L["prompts"]:
+        return text
+    sentences = SENTENCE_END.split(text.strip())
+    doubts = []
+    # Une phrase par appel : sur un texte entier, le modèle laisse presque tout passer.
+    # La documentation est en tête du prompt, Ollama ne la relit pas à chaque fois
+    for i, sentence in enumerate(sentences):
+        asked = dict(context=" ".join(sentences[max(0, i - 2):i]) or "-", sentence=sentence)
+        try:
+            answer = call_llm(L["prompts"]["grounding_check"].format(documentation=documentation, **asked),
+                              temperature=0, max_tokens=600)
+        except GenerationError as e:
+            log.warning(f"Phrase non relue ({e}) : {sentence}")
+            continue
+        if not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE):
+            continue
+        reason = extract_tag(answer, "FAIT") or extract_tag(answer, "FACT") or sentence
+        # Le modèle recopie souvent toute la phrase : le rapport la répéterait à la place du reproche
+        if reason.strip(" .") == sentence.strip(" ."):
+            reason = L["log_messages"]["report_unsupported"]
+        log.debug(f"Relecture, sans appui : {reason} — {sentence}")
+        doubts.append({**asked, "passages": documentation, "reason": reason,
+                       "following": sentences[i + 1] if i + 1 < len(sentences) else "", "alone": len(sentences) == 1})
+    # Une consigne à part : celle des faits juge juste tout jugement ajouté, qui n'est pas un « fait »
+    text, fixed = fix_figures(text, doubts, [documentation], L, "grounding_fix")
+    changes.extend(fixed)
+    return text
+
+
 # ---------------------------
 # 🧠 Main pipeline
 # ---------------------------
-def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None) -> str:
-    """`sources` reçoit la documentation donnée au modèle, pour pouvoir vérifier le texte ensuite."""
+def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None, changes: Optional[list] = None) -> str:
+    """`sources` reçoit la documentation donnée au modèle, pour pouvoir vérifier le texte ensuite,
+    et `changes` ce que les relectures ont modifié."""
     sources = [] if sources is None else sources
+    changes = [] if changes is None else changes
     msgs = L["log_messages"]
 
     locale = L.get("locale", "en_US")
     date = format_date(now, format='MMMM yyyy', locale=locale).capitalize()
     wiki_lang = locale.split("_")[0]
-    web_data = get_web_context(topic, current_date=date, fallback=seed_topic, wiki_lang=wiki_lang, topic=topic)
+    web_data = get_web_context(topic, current_date=date, fallback=seed_topic or search_keywords(topic), wiki_lang=wiki_lang, topic=topic)
+    # Sans source, le plan serait écrit à l'aveugle et tout l'épisode le suivrait
+    if web_data == NO_WEB_DATA:
+        raise GenerationError(f"Aucune source web pour « {topic} » : génération arrêtée, relancez plus tard")
     sources.append(f"=== {topic} ===\n{web_data}")
     system_date = L["prompts"]["system_date"].format(date=date)
     system_prompt = system_date + L["prompts"]["system_data"].format(context=web_data)
@@ -1100,6 +1153,10 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         log.info(msgs["generating_section"].format(i=i + 1, total=len(documented), section=section))
         section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
         text = generate_section(topic, section, role["goal"], sections, other_sections, L, section_prompt, own_points, other_points)
+        # La partie des enjeux est celle où le modèle interprète le plus
+        if role.get("review"):
+            # Les parties déjà dites comptent : elles ont leur propre documentation
+            text = review_text(text, "\n\n".join([section_data, *sections]), L, changes)
         text = drop_repeated_sentences(text, sections, back_reference=dedup_reference(L))
         sections.append(text)
         points = resume_section(text, L)
@@ -1109,9 +1166,12 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     log.info(msgs["generating_intro"])
     intro = generate_intro(topic, questions, sections, L, system_prompt)
     intro = drop_unsupported_figures(intro, sections)
+    # Ses annonces ne se vérifient pas sur le web : elles doivent tenir dans le texte qu'elles annoncent
+    intro = review_text(intro, "\n\n".join(sections), L, changes)
 
     log.info(msgs["generating_conclusion"])
     conclusion = generate_conclusion(topic, processed_sections, L, system_prompt)
+    conclusion = review_text(conclusion, "\n\n".join(sections), L, changes)
 
     # Passe finale : le corps fait foi, l'intro et la conclusion perdent ce qu'il a déjà dit
     # (la conclusion aussi ce que dit l'intro)
@@ -1301,6 +1361,7 @@ def create_podcast(
     history = load_history()
     seed_topic = None
     sources: list[str] = []
+    reviewed: list = []
 
     try:
         if not topic:
@@ -1308,7 +1369,7 @@ def create_podcast(
 
         log.info(f"\n🎯 Topic: {topic}\n")
         log.info(msgs["generating_content"])
-        content = clean_text(generate_full_content(topic, L, seed_topic or "", sources))
+        content = clean_text(generate_full_content(topic, L, seed_topic or "", sources, reviewed))
     except BaseException:
         unload_model()
         raise
@@ -1336,6 +1397,8 @@ def create_podcast(
             content, changes = fix_figures(content, check_figures(content, sources, L), sources, L)
         finally:
             unload_model()
+
+        changes = reviewed + changes
 
         with open(tmp_text, "w", encoding="utf-8") as f:
             f.write(f"LANG: {lang.upper()}\nTOPIC: {topic}\n\n{content}")
