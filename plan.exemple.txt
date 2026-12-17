@@ -1,0 +1,15 @@
+# Exemple de plan pour --plan : la Prima Pars de la Somme théologique
+# ./run.sh --lang fr --format long --plan plan.exemple.txt "la prima pars de la somme de Saint Thomas d'Aquin"
+# Une partie par ligne : question | mots-clés de recherche | ce que la partie explique
+
+Qu'est-ce que la doctrine sacrée et comment Thomas d'Aquin démontre-t-il l'existence de Dieu ? | Thomas d'Aquin Somme théologique doctrine sacrée cinq voies | La nature et la nécessité de la théologie (question 1), puis les cinq voies qui prouvent que Dieu existe (question 2). Ne traite ni la morale ni le Christ.
+
+Que peut-on dire de l'essence de Dieu, de sa science et de sa volonté ? | Thomas d'Aquin attributs divins simplicité providence béatitude | Les attributs de Dieu et la manière de le connaître et de le nommer, puis sa science, sa volonté, son amour, sa providence et sa puissance (questions 3 à 26).
+
+Comment Thomas d'Aquin expose-t-il la Trinité ? | Thomas d'Aquin Trinité processions relations personnes divines | Les processions, les relations et les trois Personnes, jusqu'à leurs missions (questions 27 à 43). N'aborde pas l'Incarnation.
+
+Comment Dieu crée-t-il, et que sont les anges et le monde matériel ? | Thomas d'Aquin création anges démons œuvre des six jours | La création de toutes choses, le mal, la nature des anges et le récit des six jours (questions 44 à 74).
+
+Qu'est-ce que l'homme, son âme et sa manière de connaître ? | Thomas d'Aquin âme corps intellect volonté image de Dieu | L'union de l'âme et du corps, les facultés de l'âme, la connaissance, la création du premier homme et son état originel (questions 75 à 102). Ne traite pas les vertus ni la loi.
+
+Comment Dieu conserve-t-il et gouverne-t-il le monde ? | Thomas d'Aquin gouvernement divin providence causes secondes anges | La conservation des êtres, l'action de Dieu et des créatures les unes sur les autres, et l'ordre du gouvernement divin (questions 103 à 119).
