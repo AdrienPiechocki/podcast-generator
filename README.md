@@ -100,8 +100,19 @@ run.bat --lang en "Containerization in critical environments"
 |----------|-------------|---------|
 | `--lang` | Language code (e.g. `fr`, `en`) | Interactive menu |
 | `--theme` | Any theme (it need not be in the language file's list); the model finds a title within it. Ignored if a title is given | Random theme from the list |
+| `--format` | `short` (or `court`): about 10 minutes of audio. `long`: at least three times longer, see below | `short` |
 | `--debug` | Also show the `[DEBUG]` log lines | Off |
 | `-h`, `--help` | Show the help and exit | |
+
+### Long format
+
+```bash
+./run.sh --lang fr --format long
+```
+
+The five parts of the plan are each split into 5 sub-parts of 250 to 500 words, joined by transitions, between an introduction that states the central question and the plan, and a conclusion that answers it. Research is wider: the subjects related to the topic that the first pages mention are searched too, and each sub-part has its own search.
+
+A sub-part stays shorter when the documentation has nothing more to say (it is logged). Generation takes several times longer than the short format.
 
 ### Output files
 

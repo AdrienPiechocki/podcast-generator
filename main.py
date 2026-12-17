@@ -90,6 +90,23 @@ MIN_SENTENCE_STEMS = 4
 FINAL_REPEATED_SENTENCE_SHARE = 0.4
 MAX_QUESTION_CHARS = 300
 OUTLINE_TRIES = 3
+# ---- Format long : chaque partie du plan est divisée en sous-parties ----
+FORMATS = {"short": "short", "court": "short", "long": "long"}
+SUBPARTS = 5
+SUBPART_MIN_WORDS = 250
+SUBPART_MAX_WORDS = 500
+# Questions demandées par partie : la marge remplace celles que la documentation ne couvre pas
+SUBPART_CANDIDATES = 7
+SUBPART_ROUNDS = 3
+# Deux questions qui partagent cette part de leurs mots demandent la même chose
+SAME_QUESTION_SHARE = 0.6
+# Recherche élargie : pages sur le sujet, puis sur les sujets voisins qu'elles citent
+LONG_TOPIC_SOURCES = 6
+MAX_RELATED_SUBJECTS = 8
+RELATED_PAGES = 4
+EXPAND_TRIES = 2
+# Résumé des parties précédentes : le texte entier ne tiendrait plus dans le contexte
+MAX_COVERED_CHARS = 6000
 now = datetime.now()
 
 # ---------------------------
@@ -773,11 +790,13 @@ def remove_repeated_passages(sections: list[str], L: dict) -> list[str]:
     return result
 
 
-def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str, own_points: str = "", other_points: str = "") -> str:
+def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str, own_points: str = "", other_points: str = "", earlier: str = "") -> str:
+    """`earlier` : résumé de ce qui précède `previous_texts`, quand tout redonner prendrait trop de place."""
     # Le texte entier : un résumé ne dit pas quels termes ont déjà été expliqués
     already_covered = ""
-    if previous_texts:
-        already_covered = L["prompts"]["already_covered_label"].format(text="\n\n".join(previous_texts))
+    if previous_texts or earlier:
+        covered = "\n\n".join(filter(None, [earlier, *previous_texts]))
+        already_covered = L["prompts"]["already_covered_label"].format(text=covered)
 
     # Sans ce partage, chaque partie reprend les notions de base depuis le début
     scope = "\n".join(
@@ -818,9 +837,9 @@ def generate_section(topic: str, section: str, goal: str, previous_texts: list[s
     return content
 
 
-def generate_intro(topic: str, outline: list[str], body: list[str], L: dict, system_prompt: str) -> str:
+def generate_intro(topic: str, outline: list[str], body: list[str], L: dict, system_prompt: str, label: str = "intro_generation") -> str:
     outline_str = ", ".join(outline)
-    prompt = L["prompts"]["intro_generation"].format(
+    prompt = L["prompts"][label].format(
         topic=topic,
         outline_str=outline_str,
         script="\n\n".join(body),
@@ -852,12 +871,12 @@ def drop_unsupported_figures(intro: str, body: list[str]) -> str:
     return " ".join(kept)
 
 
-def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, system_prompt: str) -> str:
+def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, system_prompt: str, label: str = "conclusion_generation") -> str:
     all_ideas = "\n".join(f"- {s['ideas']}" for s in processed_sections if s.get('ideas'))
     all_keywords = "\n".join(f"- {kw}" for s in processed_sections for kw in s.get('keywords', '').splitlines() if kw.strip())
     key_points = f"Idées couvertes :\n{all_ideas}\n\nTermes déjà utilisés (ne pas répéter) :\n{all_keywords}"
 
-    prompt = L["prompts"]["conclusion_generation"].format(
+    prompt = L["prompts"][label].format(
         topic=topic,
         key_points=key_points,
         style=L["target_style"]
@@ -1169,6 +1188,244 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     return "\n\n".join(sections)
 
 # ---------------------------
+# 📚 Long format
+# ---------------------------
+def word_count(text: str) -> int:
+    return len(text.split())
+
+
+def split_pages(context: str) -> list[str]:
+    return [p.strip() for p in re.split(r"(?m)^(?=Titre: )", context) if p.strip().startswith("Titre: ")]
+
+
+def rank_pages(pages: list[str], focus: str) -> list[str]:
+    """Les pages qui partagent le plus de mots rares avec la question, les autres écartées."""
+    stems = [word_stems(page) for page in pages]
+    wanted = word_stems(focus) - word_stems(FILLER_WORDS)
+    weights = {w: math.log(1 + len(pages) / (1 + sum(w in s for s in stems))) for w in wanted}
+    scores = [sum(weights[w] for w in wanted & s) for s in stems]
+    return [pages[i] for i in sorted(range(len(pages)), key=scores.__getitem__, reverse=True) if scores[i]]
+
+
+def find_related_subjects(topic: str, documentation: str, L: dict) -> list[tuple[str, str]]:
+    """(nom, mots-clés) des sujets liés que les pages citent et qui méritent leur propre recherche."""
+    prompt = L["prompts"]["related_subjects"].format(topic=topic, context=documentation, count=MAX_RELATED_SUBJECTS)
+    documented, main = plain_text(documentation), plain_text(topic)
+    related = {}
+    for line in extract_tag_list(call_llm(prompt, temperature=0.2, max_tokens=600), "S"):
+        name, query = (part.strip() for part in [*line.split("|", 1), ""][:2])
+        key = plain_text(name)
+        # Un nom absent des pages est une invention ; un nom déjà dans le titre a sa recherche
+        if key and key in documented and key not in main:
+            related.setdefault(key, (name, query or f"{name} {topic}"))
+    return list(related.values())[:MAX_RELATED_SUBJECTS]
+
+
+def research_related(topic: str, web_data: str, wiki_lang: str, L: dict) -> list[str]:
+    """Pages sur le sujet et sur les sujets voisins qu'elles citent."""
+    library = split_pages(web_data)
+    for name, query in find_related_subjects(topic, web_data, L):
+        log.info(L["log_messages"]["related_subject"].format(subject=name))
+        # La page doit citer le sujet voisin (« sur » devant : sa majuscule le marque comme nom propre)
+        found = get_web_context(query, default="", max_sources=MAX_SOURCES_PER_SUBJECT,
+                                wiki_lang=wiki_lang, topic=f"sur {name}")
+        library += split_pages(found)
+    return list(dict.fromkeys(library))
+
+
+def same_question(question: str, others: list[str]) -> bool:
+    stems = word_stems(question)
+    return any(len(stems & other) / max(1, len(stems | other)) >= SAME_QUESTION_SHARE
+               for other in map(word_stems, others))
+
+
+def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_parts: list[str], taken: list[str],
+                  library: list[str], wiki_lang: str, system_date: str, L: dict) -> list[tuple[str, str, str]]:
+    """(question, notions, documentation) des sous-parties d'une partie, dans un ordre logique."""
+    question, query, _ = part
+    search = dict(default="", wiki_lang=wiki_lang, topic=topic)
+    part_data = merge_pages(get_section_context(query, fallback=topic, question=question, **search),
+                            *rank_pages(library, f"{question} {query}"))
+    system_prompt = system_date + L["prompts"]["system_data"].format(context=part_data)
+
+    documented, spare, seen = [], [], list(taken)
+    for _ in range(SUBPART_ROUNDS):
+        prompt = L["prompts"]["subpart_outline"].format(
+            topic=topic, part=question, goal=role["goal"], count=SUBPART_CANDIDATES,
+            others="\n".join(f"- {q}" for q in other_parts),
+            taken="\n".join(f"- {q}" for q in seen) or "-")
+        raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=1200)
+        for position, (sub, sub_query, points) in enumerate(parse_outline(raw, topic)):
+            if len(documented) == SUBPARTS:
+                break
+            if same_question(sub, seen) or not question_on_topic(sub, topic, L):
+                continue
+            seen.append(sub)
+            own = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
+            data = merge_pages(own, *rank_pages(library, f"{sub} {sub_query}")[:RELATED_PAGES], part_data)
+            entry = (len(documented) + len(spare), sub, points, data)
+            (documented if section_is_documented(sub, data, L) else spare).append(entry)
+        if len(documented) == SUBPARTS:
+            break
+
+    if len(documented) < SUBPARTS:
+        missing = spare[:SUBPARTS - len(documented)]
+        for _, sub, _, _ in missing:
+            log.warning(L["log_messages"]["thin_subpart"].format(section=sub))
+        documented = sorted(documented + missing)
+    return [(sub, points, data) for _, sub, points, data in documented]
+
+
+def trim_words(text: str, limit: int = SUBPART_MAX_WORDS) -> str:
+    """Retire les dernières phrases d'un texte trop long."""
+    paragraphs, used = [], 0
+    for paragraph in text.split("\n\n"):
+        kept = []
+        for sentence in SENTENCE_END.split(paragraph.strip()):
+            if used + word_count(sentence) > limit:
+                break
+            kept.append(sentence)
+            used += word_count(sentence)
+        else:
+            paragraphs.append(" ".join(kept))
+            continue
+        paragraphs.append(" ".join(kept))
+        break
+    return "\n\n".join(p for p in paragraphs if p)
+
+
+def expand_subpart(text: str, section: str, previous_texts: list[str], L: dict, system_prompt: str) -> str:
+    """Complète une sous-partie trop courte avec des faits pas encore dits."""
+    for _ in range(EXPAND_TRIES):
+        if word_count(text) >= SUBPART_MIN_WORDS:
+            break
+        prompt = L["prompts"]["subpart_expand"].format(
+            section=section, text=text, missing=SUBPART_MIN_WORDS - word_count(text) + 50, style=L["target_style"])
+        raw = call_llm(prompt, system_prompt, temperature=0.4, max_tokens=1200)
+        more = clean_text(extract_tag(raw, "P") or raw)
+        more = drop_repeated_sentences(more, [*previous_texts, text], back_reference=dedup_reference(L))
+        if not more:
+            break
+        text = f"{text}\n\n{more}"
+    return text
+
+
+def generate_transition(previous: str, question: str, part: str, L: dict) -> str:
+    """Quelques mots qui mènent à la suite. `part` : la question de la nouvelle partie, s'il y en a une."""
+    prompt = L["prompts"]["part_transition" if part else "subpart_transition"].format(
+        previous=previous.split("\n\n")[-1], question=question, part=part)
+    raw = call_llm(prompt, temperature=0.5, max_tokens=300)
+    return drop_unsupported_figures(clean_text(extract_tag(raw, "T") or ""), [previous, question, part])
+
+
+def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None) -> str:
+    """Introduction, parties de SUBPARTS sous-parties reliées par des transitions, conclusion."""
+    sources = [] if sources is None else sources
+    msgs = L["log_messages"]
+
+    locale = L.get("locale", "en_US")
+    date = format_date(now, format='MMMM yyyy', locale=locale).capitalize()
+    wiki_lang = locale.split("_")[0]
+    web_data = get_web_context(topic, current_date=date, fallback=seed_topic or search_keywords(topic),
+                               max_sources=LONG_TOPIC_SOURCES, wiki_lang=wiki_lang, topic=topic)
+    if web_data == NO_WEB_DATA:
+        raise GenerationError(f"Aucune source web pour « {topic} » : génération arrêtée, relancez plus tard")
+    web_data = merge_pages(web_data)
+    system_date = L["prompts"]["system_date"].format(date=date)
+    system_prompt = system_date + L["prompts"]["system_data"].format(context=web_data)
+
+    log.info(msgs["researching_related"])
+    library = research_related(topic, web_data, wiki_lang, L)
+    recorded: set[str] = set()
+
+    def record(title: str, pages: list[str]) -> None:
+        """Chaque page n'est consignée qu'une fois, même si elle sert à plusieurs sous-parties."""
+        fresh = [p for p in pages if p not in recorded]
+        recorded.update(fresh)
+        if fresh:
+            sources.append(f"=== {title} ===\n" + "\n\n".join(fresh))
+
+    record(topic, library)
+
+    log.info(msgs["generating_outline"])
+    outline = generate_outline(topic, L, system_prompt, seed_topic)
+    questions = [question for question, _, _ in outline]
+
+    # Tout le plan détaillé avant d'écrire, pour que chaque sous-partie sache ce que disent les autres
+    plan, taken = [], []
+    for i, part in enumerate(outline):
+        log.info(msgs["planning_part"].format(i=i + 1, total=len(outline), section=part[0]))
+        subparts = plan_subparts(topic, part, L["roles"][i], [q for q in questions if q != part[0]],
+                                 taken, library, wiki_lang, system_date, L)
+        if not subparts:
+            log.warning(msgs["skipping_section"].format(section=part[0]))
+            continue
+        for sub, _, data in subparts:
+            taken.append(sub)
+            record(sub, split_pages(data))
+        plan.append((part[0], L["roles"][i], subparts))
+    if not plan:
+        raise GenerationError("Aucune sous-partie documentée : génération arrêtée")
+
+    written: list[str] = []
+    summaries: list[dict] = []
+    body: list[str] = []
+    done, total = 0, len(taken)
+    for part_number, (part_question, role, subparts) in enumerate(plan):
+        earlier = "\n".join(s["ideas"] for s in summaries)[-MAX_COVERED_CHARS:]
+        texts: list[str] = []
+        asked: list[str] = []  # la question de chaque texte gardé
+        for i, (section, own_points, data) in enumerate(subparts):
+            done += 1
+            log.info(msgs["generating_section"].format(i=done, total=total, section=section))
+            section_prompt = system_date + L["prompts"]["system_data"].format(context=data)
+            others = [q for q, _, _ in subparts if q != section]
+            other_points = ", ".join(p for j, (_, p, _) in enumerate(subparts) if j != i and p)
+            text = generate_section(topic, section, role["goal"], texts, others, L, section_prompt,
+                                    own_points, other_points, earlier)
+            previous = written + texts
+            text = drop_repeated_sentences(text, previous, back_reference=dedup_reference(L))
+            text = trim_words(expand_subpart(text, section, previous, L, section_prompt))
+            if not text:
+                continue
+            if word_count(text) < SUBPART_MIN_WORDS:
+                log.warning(msgs["short_subpart"].format(section=section, words=word_count(text)))
+            texts.append(text)
+            asked.append(section)
+        if not texts:
+            continue
+
+        # La relecture ne doit pas faire repasser une sous-partie sous la longueur demandée
+        reviewed = remove_repeated_passages(texts, L)
+        texts = [new if word_count(new) >= min(SUBPART_MIN_WORDS, word_count(old)) else old
+                 for old, new in zip(texts, reviewed)]
+
+        # Les transitions viennent après les retraits de redites, qui les prendraient pour telles
+        for i, text in enumerate(texts):
+            if written or i:
+                new_part = part_question if not i else ""
+                link = generate_transition((written + texts[:i])[-1], asked[i], new_part, L)
+                if link:
+                    body.append(link)
+            body.append(text)
+            summaries.append(resume_section(text, L))
+        written += texts
+
+    log.info(msgs["generating_intro"])
+    ideas = [s["ideas"] for s in summaries]
+    plan_questions = [question for question, _, _ in plan]
+    intro = generate_intro(topic, plan_questions, ideas, L, system_prompt, "long_intro_generation")
+    intro = drop_unsupported_figures(intro, written)
+
+    log.info(msgs["generating_conclusion"])
+    conclusion = generate_conclusion(topic, summaries, L, system_prompt, "long_conclusion_generation")
+    conclusion = drop_repeats_keeping_some(conclusion, [intro, *written], dedup_reference(L))
+
+    log.info(msgs["content_length"].format(words=word_count("\n\n".join([intro, *body, conclusion]))))
+    # Les guillemets de code des pages techniques n'ont rien à faire dans un texte lu
+    return "\n\n".join([intro, *body, conclusion]).replace("`", "")
+
+# ---------------------------
 # 🧹 Cleaning
 # ---------------------------
 # Cyrillique, arabe, indien, thaï, japonais, chinois, coréen ; le grec reste pour les étymologies
@@ -1322,6 +1579,7 @@ def create_podcast(
     topic: Optional[str] = None,
     lang: Optional[str] = None,
     theme: Optional[str] = None,
+    length: str = "short",
 ):
     available = scan_languages()
 
@@ -1341,6 +1599,9 @@ def create_podcast(
     msgs = L["log_messages"]
     log.info(msgs["language_selected"])
 
+    if length == "long" and "subpart_outline" not in L["prompts"]:
+        raise GenerationError(f"Le fichier de langue « {lang} » ne permet pas le format long")
+
     history = load_history()
     seed_topic = None
     sources: list[str] = []
@@ -1351,7 +1612,8 @@ def create_podcast(
 
         log.info(f"\n🎯 Topic: {topic}\n")
         log.info(msgs["generating_content"])
-        content = clean_text(generate_full_content(topic, L, seed_topic or "", sources))
+        generate = generate_long_content if length == "long" else generate_full_content
+        content = clean_text(generate(topic, L, seed_topic or "", sources))
     except BaseException:
         unload_model()
         raise
@@ -1427,8 +1689,8 @@ def _pop_arg(args: list, flag: str) -> tuple[Optional[str], list]:
     return None, args
 
 
-HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [--debug] [TITLE]
-       run.bat [--lang LANG] [--theme THEME] [--debug] [TITLE]
+HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [--format FORMAT] [--debug] [TITLE]
+       run.bat [--lang LANG] [--theme THEME] [--format FORMAT] [--debug] [TITLE]
 
 Generate a podcast (script, audio and subtitles) on a given topic.
 
@@ -1441,6 +1703,10 @@ Options:
   --theme THEME  Any theme, in or out of the language file's list; the model
                  finds a title within it. Ignored if a TITLE is given.
                  Default: random theme from the list.
+  --format FORMAT
+                 short (or court): about 10 minutes. long: at least three times
+                 longer, wider research, each part split into 5 sub-parts; takes
+                 much longer to generate. Default: short.
   --debug        Also show the [DEBUG] log lines.
   -h, --help     Show this help and exit.
 
@@ -1448,6 +1714,7 @@ Examples:
   ./run.sh
   ./run.sh --lang fr
   ./run.sh --lang fr --theme "L'histoire des phares"
+  ./run.sh --lang fr --format long
   ./run.sh --lang fr "La conteneurisation dans les environnements critiques"
 """
 
@@ -1467,6 +1734,13 @@ if __name__ == "__main__":
 
     theme_arg, args = _pop_arg(args, "--theme")
 
+    had_format = "--format" in args
+    format_arg, args = _pop_arg(args, "--format")
+    length = FORMATS.get((format_arg or "").lower()) if had_format else "short"
+    if not length:
+        print(f"--format : valeur attendue parmi {', '.join(FORMATS)}", file=sys.stderr)
+        sys.exit(2)
+
     if lang_arg:
         lang_arg = lang_arg.lower()
 
@@ -1474,7 +1748,7 @@ if __name__ == "__main__":
         leftover = " ".join(args)
 
     try:
-        create_podcast(topic=(leftover if args else None), lang=lang_arg, theme=theme_arg)
+        create_podcast(topic=(leftover if args else None), lang=lang_arg, theme=theme_arg, length=length)
     except Exception:
         log.exception("Échec de la génération du podcast")
         sys.exit(1)
