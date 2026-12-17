@@ -849,7 +849,7 @@ def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, sys
         style=L["target_style"]
     )
 
-    raw = call_llm(prompt, system_prompt, temperature=0.8)
+    raw = call_llm(prompt, system_prompt, temperature=0.3)
     content = extract_tag(raw, "C")
     return content if content else clean_text(raw)
 
