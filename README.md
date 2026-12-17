@@ -110,7 +110,7 @@ run.bat --lang en "Containerization in critical environments"
 ./run.sh --lang fr --format long
 ```
 
-The five parts of the plan are each split into 5 sub-parts of 250 to 500 words, joined by transitions, between an introduction that states the central question and the plan, and a conclusion that answers it. Research is wider: the subjects related to the topic that the first pages mention are searched too, and each sub-part has its own search.
+The plan is built for the topic, like that of an essay (the short format always follows the same five angles). Its five parts are each split into 5 sub-parts of 250 to 500 words, joined by transitions, between an introduction that states the central question and the plan, and a conclusion that answers it. Research is wider: the subjects related to the topic that the first pages mention are searched too, and each sub-part has its own search.
 
 A sub-part that loses a quarter of its words to the removal of repeated sentences is rewritten as a whole.
 

@@ -111,6 +111,9 @@ MAX_CUT_SHARE = 0.25
 REWRITE_TRIES = 2
 # Résumé des parties précédentes : le texte entier ne tiendrait plus dans le contexte
 MAX_COVERED_CHARS = 6000
+# Le contrôle « la question est-elle documentée ? » lit moins que la rédaction : il suffit de
+# trouver quelques faits, dans les pages les plus proches de la question
+MAX_CHECK_CHARS = 8000
 now = datetime.now()
 
 # ---------------------------
@@ -217,6 +220,8 @@ NO_WEB_DATA = "Pas de données web récentes disponibles."
 # Les moteurs bloquent par moments les requêtes automatiques : on insiste un peu
 SEARCH_ATTEMPTS = 3
 SEARCH_RETRY_DELAY = 2  # secondes, doublées à chaque nouvel essai
+# Après autant de recherches échouées d'affilée, le moteur bloque : un seul essai jusqu'à ce qu'il réponde
+SEARCH_BLOCKED_AFTER = 2
 
 def fetch_article(url: str) -> tuple[str, str]:
     """Texte principal d'une page et sa date de publication, ou chaînes vides si elles manquent."""
@@ -339,17 +344,24 @@ def search_wikipedia(query: str, lang: str, seen: set) -> Optional[tuple[str, st
         log.warning(f"Wikipédia injoignable pour « {query} » : {e}")
     return None
 
+failed_searches = 0  # d'affilée
+
 def search_web(query: str) -> list[dict]:
-    for attempt in range(1, SEARCH_ATTEMPTS + 1):
+    global failed_searches
+    attempts = 1 if failed_searches >= SEARCH_BLOCKED_AFTER else SEARCH_ATTEMPTS
+    for attempt in range(1, attempts + 1):
         try:
             with suppress_all_output():
                 with DDGS() as ddgs:
-                    return list(ddgs.text(query, max_results=10))
+                    results = list(ddgs.text(query, max_results=10))
+            failed_searches = 0
+            return results
         except Exception as e:
-            if attempt == SEARCH_ATTEMPTS:
+            if attempt == attempts:
                 log.warning(f"Recherche web échouée pour « {query} » après {attempt} essais : {e}")
             else:
                 time.sleep(SEARCH_RETRY_DELAY * 2 ** (attempt - 1))
+    failed_searches += 1
     return []
 
 def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA, max_sources: int = MAX_SOURCES, focus: str = "", wiki_lang: str = "", topic: str = "") -> str:
@@ -921,12 +933,12 @@ def section_is_documented(question: str, context: str, L: dict) -> bool:
     return len(facts) >= MIN_SECTION_FACTS
 
 
-def merge_pages(*contexts: str) -> str:
+def merge_pages(*contexts: str, limit: int = MAX_CONTEXT_CHARS) -> str:
     """Réunit des documentations sans répéter un passage, dans la limite du contexte du modèle."""
     pages = dict.fromkeys(p.strip() for c in contexts for p in re.split(r"(?m)^(?=Titre: )", c) if p.strip().startswith("Titre: "))
     kept, used = [], 0
     for page in pages:
-        if used + len(page) <= MAX_CONTEXT_CHARS:
+        if used + len(page) <= limit:
             kept.append(page + "\n")
             used += len(page)
     return "\n".join(kept)
@@ -1243,6 +1255,27 @@ def same_question(question: str, others: list[str]) -> bool:
                for other in map(word_stems, others))
 
 
+def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -> tuple[str, list[tuple[tuple[str, str, str], dict]]]:
+    """(question centrale, [(partie, rôle)]) : un plan de dissertation propre au sujet, et non
+    les cinq rôles fixes du format court."""
+    prompt = L["prompts"]["long_outline"].format(topic=topic, theme=theme or topic)
+    for attempt in range(1, OUTLINE_TRIES + 1):
+        raw = call_llm(prompt, system_prompt, temperature=0.6, max_tokens=1200)
+        plan, seen = [], []
+        for question, query, goal in parse_outline(raw, topic)[:SUBPARTS]:
+            if same_question(question, seen) or not question_on_topic(question, topic, L):
+                log.warning(f"Question hors sujet ou redite, écartée : {question}")
+                continue
+            seen.append(question)
+            plan.append(((question, query, ""), {"goal": goal or question, "search": query}))
+        if len(plan) >= 3:
+            return (extract_tag(raw, "Q") or "").strip(), plan
+        log.warning(f"Outline too short (essai {attempt}/{OUTLINE_TRIES}). Réponse du modèle : {raw[:300]!r}")
+
+    log.warning("Outline invalide, using default.")
+    return "", list(zip(generate_outline(topic, L, system_prompt, theme), L["roles"]))
+
+
 def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_parts: list[str], taken: list[str],
                   library: list[str], wiki_lang: str, system_date: str, L: dict) -> list[tuple[str, str, str]]:
     """(question, notions, documentation) des sous-parties d'une partie, dans un ordre logique."""
@@ -1262,13 +1295,16 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
         for position, (sub, sub_query, points) in enumerate(parse_outline(raw, topic)):
             if len(documented) == SUBPARTS:
                 break
-            if same_question(sub, seen) or not question_on_topic(sub, topic, L):
+            # Pas de contrôle « hors sujet » ici : la partie l'a déjà passé
+            if same_question(sub, seen):
                 continue
             seen.append(sub)
             own = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
-            data = merge_pages(own, *rank_pages(library, f"{sub} {sub_query}")[:RELATED_PAGES], part_data)
+            related = rank_pages(library, f"{sub} {sub_query}")[:RELATED_PAGES]
+            data = merge_pages(own, *related, part_data)
             entry = (len(documented) + len(spare), sub, points, data)
-            (documented if section_is_documented(sub, data, L) else spare).append(entry)
+            checked = merge_pages(own, *related, part_data, limit=MAX_CHECK_CHARS)
+            (documented if section_is_documented(sub, checked, L) else spare).append(entry)
         if len(documented) == SUBPARTS:
             break
 
@@ -1377,14 +1413,18 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     record(topic, library)
 
     log.info(msgs["generating_outline"])
-    outline = generate_outline(topic, L, system_prompt, seed_topic)
-    questions = [question for question, _, _ in outline]
+    # Le plan voit aussi les sujets liés, pas seulement les pages sur le titre
+    overview = merge_pages(web_data, *rank_pages(library, topic))
+    central, outline = generate_long_outline(topic, L, system_date + L["prompts"]["system_data"].format(context=overview), seed_topic)
+    questions = [part[0] for part, _ in outline]
+    for i, question in enumerate(questions, 1):
+        log.info(f"   {i}. {question}")
 
     # Tout le plan détaillé avant d'écrire, pour que chaque sous-partie sache ce que disent les autres
     plan, taken = [], []
-    for i, part in enumerate(outline):
+    for i, (part, role) in enumerate(outline):
         log.info(msgs["planning_part"].format(i=i + 1, total=len(outline), section=part[0]))
-        subparts = plan_subparts(topic, part, L["roles"][i], [q for q in questions if q != part[0]],
+        subparts = plan_subparts(topic, part, role, [q for q in questions if q != part[0]],
                                  taken, library, wiki_lang, system_date, L)
         if not subparts:
             log.warning(msgs["skipping_section"].format(section=part[0]))
@@ -1392,7 +1432,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         for sub, _, data in subparts:
             taken.append(sub)
             record(sub, split_pages(data))
-        plan.append((part[0], L["roles"][i], subparts))
+        plan.append((part[0], role, subparts))
     if not plan:
         raise GenerationError("Aucune sous-partie documentée : génération arrêtée")
 
@@ -1443,11 +1483,12 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     log.info(msgs["generating_intro"])
     ideas = [s["ideas"] for s in summaries]
     plan_questions = [question for question, _, _ in plan]
-    intro = generate_intro(topic, plan_questions, ideas, L, system_prompt, "long_intro_generation")
+    subject = f"{topic}\n{central}" if central else topic
+    intro = generate_intro(subject, plan_questions, ideas, L, system_prompt, "long_intro_generation")
     intro = drop_unsupported_figures(intro, written)
 
     log.info(msgs["generating_conclusion"])
-    conclusion = generate_conclusion(topic, summaries, L, system_prompt, "long_conclusion_generation")
+    conclusion = generate_conclusion(subject, summaries, L, system_prompt, "long_conclusion_generation")
     conclusion = drop_repeats_keeping_some(conclusion, [intro, *written], dedup_reference(L))
 
     log.info(msgs["content_length"].format(words=word_count("\n\n".join([intro, *body, conclusion]))))
