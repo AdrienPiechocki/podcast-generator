@@ -1,15 +1,13 @@
-# Exemple de plan pour --plan : la Prima Pars de la Somme théologique
-# ./run.sh --lang fr --format long --plan plan.exemple.txt "la prima pars de la somme de Saint Thomas d'Aquin"
-# Une partie par ligne : question | mots-clés de recherche | ce que la partie explique
+# Example plan for --plan: Wayland, the successor to the X11 display server
+# ./run.sh --lang en --format long --plan plan.exemple.txt "Wayland, the successor to the X11 display server on Linux"
+# One part per line: question | search keywords | what the part explains
 
-Qu'est-ce que la doctrine sacrée et comment Thomas d'Aquin démontre-t-il l'existence de Dieu ? | Thomas d'Aquin Somme théologique doctrine sacrée cinq voies | La nature et la nécessité de la théologie (question 1), puis les cinq voies qui prouvent que Dieu existe (question 2). Ne traite ni la morale ni le Christ.
+What is a display server, and why did X11 need a successor? | X11 X Window System display server limitations history | The role of a display server, how X11 came to be, and the limits of its design that led to Wayland.
 
-Que peut-on dire de l'essence de Dieu, de sa science et de sa volonté ? | Thomas d'Aquin attributs divins simplicité providence béatitude | Les attributs de Dieu et la manière de le connaître et de le nommer, puis sa science, sa volonté, son amour, sa providence et sa puissance (questions 3 à 26).
+How does the Wayland protocol work, from an application's drawing to the screen? | Wayland protocol compositor buffers client rendering architecture | The roles of client and compositor, how input events travel, how buffers are shared and how a frame reaches the screen.
 
-Comment Thomas d'Aquin expose-t-il la Trinité ? | Thomas d'Aquin Trinité processions relations personnes divines | Les processions, les relations et les trois Personnes, jusqu'à leurs missions (questions 27 à 43). N'aborde pas l'Incarnation.
+Which compositors and libraries bring Wayland to life? | Wayland compositors Weston Mutter KWin wlroots Sway libinput | The reference compositor, the compositors of the major desktop environments, independent projects and the libraries they share.
 
-Comment Dieu crée-t-il, et que sont les anges et le monde matériel ? | Thomas d'Aquin création anges démons œuvre des six jours | La création de toutes choses, le mal, la nature des anges et le récit des six jours (questions 44 à 74).
+How does Wayland change security, screen sharing and application compatibility? | Wayland security isolation XWayland PipeWire xdg-desktop-portal | The isolation between applications, the portals used to capture the screen, and how older X11 applications keep running.
 
-Qu'est-ce que l'homme, son âme et sa manière de connaître ? | Thomas d'Aquin âme corps intellect volonté image de Dieu | L'union de l'âme et du corps, les facultés de l'âme, la connaissance, la création du premier homme et son état originel (questions 75 à 102). Ne traite pas les vertus ni la loi.
-
-Comment Dieu conserve-t-il et gouverne-t-il le monde ? | Thomas d'Aquin gouvernement divin providence causes secondes anges | La conservation des êtres, l'action de Dieu et des créatures les unes sur les autres, et l'ordre du gouvernement divin (questions 103 à 119).
+Where does the adoption of Wayland stand, and what still holds it back? | Wayland adoption distributions GNOME KDE NVIDIA drivers accessibility | Which distributions and desktops use it by default, and the difficulties that users and developers still report.
