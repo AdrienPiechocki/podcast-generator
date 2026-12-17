@@ -257,7 +257,7 @@
     "podcast_done": "✅ Podcast généré !",
     "log_verify_fail": "⚠️  Violation détectée dans la section '{section}' : {violations} — régénération...",
     "log_verify_ok": "✅ Section '{section}' validée.",
-    "removing_repeats": "Suppression des redites..."
+    "removing_repeats": "🗑️ Suppression des redites..."
   },
   "angles": [
     "histoire et origines",

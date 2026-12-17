@@ -256,7 +256,7 @@
     "podcast_done": "✅ Podcast generated!",
     "log_verify_fail": "⚠️  Violation detected in section '{section}': {violations} — regenerating...",
     "log_verify_ok": "✅ Section '{section}' validated.",
-    "removing_repeats": "Removing repeated passages..."
+    "removing_repeats": "🗑️ Removing repeated passages..."
   },
   "angles": [
     "history and origins",
