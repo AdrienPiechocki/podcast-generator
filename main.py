@@ -114,6 +114,9 @@ MAX_COVERED_CHARS = 6000
 # Le contrôle « la question est-elle documentée ? » lit moins que la rédaction : il suffit de
 # trouver quelques faits, dans les pages les plus proches de la question
 MAX_CHECK_CHARS = 8000
+# Composition du sujet, donnée au plan et à son contrôle
+MAX_SCOPE_CHARS = 5000
+SCOPE_WORDS = "composition plan structure sommaire contenu partie chapitres questions"
 now = datetime.now()
 
 # ---------------------------
@@ -1255,23 +1258,62 @@ def same_question(question: str, others: list[str]) -> bool:
                for other in map(word_stems, others))
 
 
-def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = "") -> tuple[str, list[tuple[tuple[str, str, str], dict]]]:
+def topic_scope(topic: str, wiki_lang: str) -> str:
+    """Passages de Wikipédia sur la composition du sujet : ce qu'il contient, et ce qui appartient
+    au reste de l'ensemble dont il fait partie. Le modèle seul ne le sait pas assez."""
+    seen: set[str] = set()
+    passages = []
+    for query in dict.fromkeys(q for q in (search_keywords(topic), topic) if q):
+        article = search_wikipedia(query, wiki_lang, seen)
+        if article:
+            title, href, text = article
+            seen.add(unquote(href))
+            passages.append(f"Titre: {title}\n" + relevant_excerpt(text.strip(), f"{topic} {SCOPE_WORDS}", MAX_SCOPE_CHARS))
+    return "\n\n".join(passages) or "-"
+
+
+def part_belongs(question: str, goal: str, topic: str, scope: str, L: dict) -> bool:
+    """Le thème est-il traité dans ce sujet précis, et pas dans le reste d'un ensemble plus grand ?
+    Les pages trouvées débordent souvent du sujet : on juge sur sa composition (`scope`)."""
+    answer = call_llm(L["prompts"]["plan_check"].format(topic=topic, question=question, goal=goal, scope=scope),
+                      temperature=0, max_tokens=300)
+    log.debug(f"Partie dans le sujet ? {question} → {answer}")
+    return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
+
+
+def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = "", scope: str = "-") -> tuple[str, list[tuple[tuple[str, str, str], dict]]]:
     """(question centrale, [(partie, rôle)]) : un plan de dissertation propre au sujet, et non
     les cinq rôles fixes du format court."""
     prompt = L["prompts"]["long_outline"].format(topic=topic, theme=theme or topic)
+    prompt += L["prompts"]["plan_scope"].format(scope=scope)
+    verdicts: dict[str, bool] = {}
+    rejected: list[str] = []
+    best: tuple[str, list] = ("", [])
     for attempt in range(1, OUTLINE_TRIES + 1):
-        raw = call_llm(prompt, system_prompt, temperature=0.6, max_tokens=1200)
+        # Le plan entier est redemandé : remplacer une partie seule casserait la progression
+        avoid = L["prompts"]["plan_rejected"].format(rejected="\n".join(f"- {q}" for q in rejected)) if rejected else ""
+        raw = call_llm(prompt + avoid, system_prompt, temperature=0.6, max_tokens=1200)
+        proposed = parse_outline(raw, topic)[:SUBPARTS]
         plan, seen = [], []
-        for question, query, goal in parse_outline(raw, topic)[:SUBPARTS]:
-            if same_question(question, seen) or not question_on_topic(question, topic, L):
+        for question, query, goal in proposed:
+            if question not in verdicts:
+                verdicts[question] = (question_on_topic(question, topic, L)
+                                      and part_belongs(question, goal or question, topic, scope, L))
+            if not verdicts[question] or same_question(question, seen):
                 log.warning(f"Question hors sujet ou redite, écartée : {question}")
+                rejected.append(question)
                 continue
             seen.append(question)
             plan.append(((question, query, ""), {"goal": goal or question, "search": query}))
-        if len(plan) >= 3:
-            return (extract_tag(raw, "Q") or "").strip(), plan
-        log.warning(f"Outline too short (essai {attempt}/{OUTLINE_TRIES}). Réponse du modèle : {raw[:300]!r}")
+        central = (extract_tag(raw, "Q") or "").strip()
+        if len(plan) > len(best[1]):
+            best = (central, plan)
+        if len(plan) == SUBPARTS:
+            break
+        log.warning(f"Plan incomplet : {len(plan)} parties sur {SUBPARTS} (essai {attempt}/{OUTLINE_TRIES})")
 
+    if len(best[1]) >= 3:
+        return best
     log.warning("Outline invalide, using default.")
     return "", list(zip(generate_outline(topic, L, system_prompt, theme), L["roles"]))
 
@@ -1415,7 +1457,8 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     log.info(msgs["generating_outline"])
     # Le plan voit aussi les sujets liés, pas seulement les pages sur le titre
     overview = merge_pages(web_data, *rank_pages(library, topic))
-    central, outline = generate_long_outline(topic, L, system_date + L["prompts"]["system_data"].format(context=overview), seed_topic)
+    central, outline = generate_long_outline(topic, L, system_date + L["prompts"]["system_data"].format(context=overview),
+                                             seed_topic, topic_scope(topic, wiki_lang))
     questions = [part[0] for part, _ in outline]
     for i, question in enumerate(questions, 1):
         log.info(f"   {i}. {question}")
