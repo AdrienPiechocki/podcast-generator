@@ -95,8 +95,6 @@ FORMATS = {"short": "short", "court": "short", "long": "long"}
 SUBPARTS = 5
 SUBPART_MIN_WORDS = 250
 SUBPART_MAX_WORDS = 500
-# Questions demandées par partie : la marge remplace celles que la documentation ne couvre pas
-SUBPART_CANDIDATES = 7
 SUBPART_ROUNDS = 3
 # Deux questions qui partagent cette part de leurs mots demandent la même chose
 SAME_QUESTION_SHARE = 0.6
@@ -111,9 +109,6 @@ MAX_CUT_SHARE = 0.25
 REWRITE_TRIES = 2
 # Résumé des parties précédentes : le texte entier ne tiendrait plus dans le contexte
 MAX_COVERED_CHARS = 6000
-# Le contrôle « la question est-elle documentée ? » lit moins que la rédaction : il suffit de
-# trouver quelques faits, dans les pages les plus proches de la question
-MAX_CHECK_CHARS = 8000
 # Composition du sujet, donnée au plan et à son contrôle
 MAX_SCOPE_CHARS = 5000
 SCOPE_WORDS = "composition plan structure sommaire contenu partie chapitres questions"
@@ -936,12 +931,12 @@ def section_is_documented(question: str, context: str, L: dict) -> bool:
     return len(facts) >= MIN_SECTION_FACTS
 
 
-def merge_pages(*contexts: str, limit: int = MAX_CONTEXT_CHARS) -> str:
+def merge_pages(*contexts: str) -> str:
     """Réunit des documentations sans répéter un passage, dans la limite du contexte du modèle."""
     pages = dict.fromkeys(p.strip() for c in contexts for p in re.split(r"(?m)^(?=Titre: )", c) if p.strip().startswith("Titre: "))
     kept, used = [], 0
     for page in pages:
-        if used + len(page) <= limit:
+        if used + len(page) <= MAX_CONTEXT_CHARS:
             kept.append(page + "\n")
             used += len(page)
     return "\n".join(kept)
@@ -996,11 +991,11 @@ def figure_in(disputed: str, sentence: str) -> bool:
         return bool(values & numbers(sentence))
     return disputed.lower() in sentence.lower() or bool(sentence_stems(disputed) & sentence_stems(sentence))
 
-def check_figures(content: str, sources: list[str], L: dict) -> list[dict]:
+def check_figures(content: str, sources: list[str], L: dict, label: str = "figure_check") -> list[dict]:
     """Phrases dont un fait (chiffre, nom, date, affirmation) n'est pas confirmé par les sources,
     avec ce qu'il faut pour les corriger."""
     windows = source_windows("\n\n".join(sources))
-    if "figure_check" not in L["prompts"] or not windows:
+    if label not in L["prompts"] or not windows:
         return []
     stems = [sentence_stems(w) for w in windows]
     figures = [numbers(w) for w in windows]
@@ -1031,7 +1026,7 @@ def check_figures(content: str, sources: list[str], L: dict) -> list[dict]:
                 context=" ".join(sentences[max(0, i - 2):i]) or "-",
                 sentence=sentence,
             )
-            prompt = L["prompts"]["figure_check"].format(**asked)
+            prompt = L["prompts"][label].format(**asked)
             try:
                 answer = call_llm(prompt, temperature=0, max_tokens=300)
             except GenerationError as e:
@@ -1359,35 +1354,26 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
                             *rank_pages(library, f"{question} {query}"))
     system_prompt = system_date + L["prompts"]["system_data"].format(context=part_data)
 
-    documented, spare, seen = [], [], list(taken)
+    # Pas de contrôle de la documentation ni du sujet par sous-partie : trop long pour ce qu'il écartait
+    documented, seen = [], list(taken)
     for _ in range(SUBPART_ROUNDS):
         prompt = L["prompts"]["subpart_outline"].format(
-            topic=topic, part=question, goal=role["goal"], count=SUBPART_CANDIDATES,
+            topic=topic, part=question, goal=role["goal"], count=SUBPARTS,
             others="\n".join(f"- {q}" for q in other_parts),
             taken="\n".join(f"- {q}" for q in seen) or "-")
         raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=1200)
-        for position, (sub, sub_query, points) in enumerate(parse_outline(raw, topic)):
+        for sub, sub_query, points in parse_outline(raw, topic):
             if len(documented) == SUBPARTS:
                 break
-            # Pas de contrôle « hors sujet » ici : la partie l'a déjà passé
             if same_question(sub, seen):
                 continue
             seen.append(sub)
             own = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
             related = rank_pages(library, f"{sub} {sub_query}")[:RELATED_PAGES]
-            data = merge_pages(own, *related, part_data)
-            entry = (len(documented) + len(spare), sub, points, data)
-            checked = merge_pages(own, *related, part_data, limit=MAX_CHECK_CHARS)
-            (documented if section_is_documented(sub, checked, L) else spare).append(entry)
+            documented.append((sub, points, merge_pages(own, *related, part_data)))
         if len(documented) == SUBPARTS:
             break
-
-    if len(documented) < SUBPARTS:
-        missing = spare[:SUBPARTS - len(documented)]
-        for _, sub, _, _ in missing:
-            log.warning(L["log_messages"]["thin_subpart"].format(section=sub))
-        documented = sorted(documented + missing)
-    return [(sub, points, data) for _, sub, points, data in documented]
+    return documented
 
 
 def trim_words(text: str, limit: int = SUBPART_MAX_WORDS) -> str:
@@ -1457,11 +1443,20 @@ def generate_transition(previous: str, question: str, part: str, L: dict) -> str
     return drop_unsupported_figures(clean_text(extract_tag(raw, "T") or ""), [previous, question, part])
 
 
+def log_duration(step: str, since: float, L: dict) -> float:
+    """Écrit la durée d'une étape et rend l'heure où la suivante commence."""
+    now_ = time.monotonic()
+    msgs = L["log_messages"]
+    log.info(msgs["step_time"].format(step=msgs[step], minutes=f"{(now_ - since) / 60:.1f}"))
+    return now_
+
+
 def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None,
                           parts: Optional[list[tuple[str, str, str]]] = None) -> str:
     """Introduction, parties de SUBPARTS sous-parties reliées par des transitions, conclusion."""
     sources = [] if sources is None else sources
     msgs = L["log_messages"]
+    started = time.monotonic()
 
     locale = L.get("locale", "en_US")
     date = format_date(now, format='MMMM yyyy', locale=locale).capitalize()
@@ -1517,6 +1512,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         plan.append((part[0], role, subparts))
     if not plan:
         raise GenerationError("Aucune sous-partie documentée : génération arrêtée")
+    started = log_duration("time_plan", started, L)
 
     written: list[str] = []
     summaries: list[dict] = []
@@ -1573,6 +1569,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     conclusion = generate_conclusion(subject, summaries, L, system_prompt, "long_conclusion_generation")
     conclusion = drop_repeats_keeping_some(conclusion, [intro, *written], dedup_reference(L))
 
+    log_duration("time_writing", started, L)
     log.info(msgs["content_length"].format(words=word_count("\n\n".join([intro, *body, conclusion]))))
     # Les guillemets de code des pages techniques n'ont rien à faire dans un texte lu
     return "\n\n".join([intro, *body, conclusion]).replace("`", "")
@@ -1791,16 +1788,23 @@ def create_podcast(
     try:
         # La vérification corrige le texte : la voix vient après. Elle libère aussi le modèle.
         try:
+            started = time.monotonic()
             log.info(msgs.get("checking_figures", "Checking facts..."))
-            content, changes = fix_figures(content, check_figures(content, sources, L), sources, L)
+            # Des centaines de phrases au format long : le contrôle n'y explique que ses refus
+            label = "figure_check_brief" if length == "long" else "figure_check"
+            content, changes = fix_figures(content, check_figures(content, sources, L, label), sources, L)
             # Après les corrections, qui lisent aussi des sources étrangères
             content = translate_foreign(content, L)
+            if length == "long":
+                started = log_duration("time_check", started, L)
         finally:
             unload_model()
 
         with open(tmp_text, "w", encoding="utf-8") as f:
             f.write(f"LANG: {lang.upper()}\nTOPIC: {topic}\n\n{content}")
         speak()
+        if length == "long":
+            log_duration("time_audio", started, L)
 
         # Le .wav en dernier : sa présence signale que tout est prêt
         os.replace(tmp_text, text_file)

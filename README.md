@@ -126,7 +126,7 @@ Comment la Trinité est-elle exposée ? | Thomas d'Aquin Trinité processions re
 
 A sub-part that loses a quarter of its words to the removal of repeated sentences is rewritten as a whole.
 
-A sub-part stays shorter when the documentation has nothing more to say (it is logged). Generation takes several times longer than the short format.
+A sub-part stays shorter when the documentation has nothing more to say (it is logged). The time taken by each step is logged. Generation takes several times longer than the short format.
 
 ### Output files
 
