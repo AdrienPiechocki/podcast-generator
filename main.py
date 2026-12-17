@@ -1051,6 +1051,32 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
         changes.append((sentence, reason, new))
     return content.strip(), changes
 
+def is_foreign(sentence: str, L: dict) -> bool:
+    """La phrase est-elle dans l'autre langue ? Jugé sur les mots courants : un titre anglais cité
+    au milieu d'une phrase française ne suffit pas."""
+    foreign, native = (len(re.findall(L[key], sentence, re.IGNORECASE)) for key in ("foreign_words", "native_words"))
+    return foreign >= 3 and foreign > native
+
+
+def translate_foreign(content: str, L: dict) -> str:
+    """Traduit les phrases que le modèle a recopiées d'une source dans une autre langue."""
+    if not {"foreign_words", "native_words"} <= L.keys() or "translation" not in L["prompts"]:
+        return content
+    for sentence in [s for p in content.split("\n\n") for s in SENTENCE_END.split(p.strip()) if is_foreign(s, L)]:
+        try:
+            answer = call_llm(L["prompts"]["translation"].format(sentence=sentence), temperature=0, max_tokens=400)
+        except GenerationError as e:
+            log.warning(f"Phrase non traduite ({e}) : {sentence}")
+            continue
+        translated = clean_text(extract_tag(answer, "T") or "").strip()
+        if translated and not is_foreign(translated, L):
+            log.info(f"Phrase traduite : {sentence} → {translated}")
+            content = content.replace(sentence, translated, 1)
+        else:
+            log.warning(f"Phrase non traduite : {sentence}")
+    return content
+
+
 def figures_report(changes: list[tuple[str, str, Optional[str]]], L: dict) -> str:
     msgs = L["log_messages"]
     lines = [msgs.get("figures_report_title", "Fact check changes")]
@@ -1348,6 +1374,8 @@ def create_podcast(
         try:
             log.info(msgs.get("checking_figures", "Checking facts..."))
             content, changes = fix_figures(content, check_figures(content, sources, L), sources, L)
+            # Après les corrections, qui lisent aussi des sources étrangères
+            content = translate_foreign(content, L)
         finally:
             unload_model()
 
