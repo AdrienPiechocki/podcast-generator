@@ -1335,6 +1335,21 @@ def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = 
     return "", list(zip(generate_outline(topic, L, system_prompt, theme), L["roles"]))
 
 
+def read_plan(path: str) -> list[tuple[str, str, str]]:
+    """Parties fournies par l'utilisateur, une par ligne : « question | mots-clés | ce qu'elle
+    explique », les deux derniers facultatifs. Lignes vides et commentaires « # » ignorés."""
+    parts = []
+    with open(path, encoding="utf-8-sig") as f:
+        for line in f:
+            line = re.sub(r"^\s*(?:[-*]|\d+[.)])\s+", "", line.strip())
+            if not line or line.startswith("#"):
+                continue
+            question, query, goal = (field.strip() for field in [*line.split("|", 2), "", ""][:3])
+            if question:
+                parts.append((question, query, goal))
+    return parts
+
+
 def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_parts: list[str], taken: list[str],
                   library: list[str], wiki_lang: str, system_date: str, L: dict) -> list[tuple[str, str, str]]:
     """(question, notions, documentation) des sous-parties d'une partie, dans un ordre logique."""
@@ -1442,7 +1457,8 @@ def generate_transition(previous: str, question: str, part: str, L: dict) -> str
     return drop_unsupported_figures(clean_text(extract_tag(raw, "T") or ""), [previous, question, part])
 
 
-def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None) -> str:
+def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None,
+                          parts: Optional[list[tuple[str, str, str]]] = None) -> str:
     """Introduction, parties de SUBPARTS sous-parties reliées par des transitions, conclusion."""
     sources = [] if sources is None else sources
     msgs = L["log_messages"]
@@ -1471,11 +1487,17 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
 
     record(topic, library)
 
-    log.info(msgs["generating_outline"])
-    # Le plan voit aussi les sujets liés, pas seulement les pages sur le titre
-    overview = merge_pages(web_data, *rank_pages(library, topic))
-    central, outline = generate_long_outline(topic, L, system_date + L["prompts"]["system_data"].format(context=overview),
-                                             seed_topic, topic_scope(topic, wiki_lang))
+    if parts:
+        # Le plan de l'utilisateur est suivi tel quel : ni contrôle, ni remplacement
+        central = ""
+        outline = [((q, query or f"{topic} {q}", ""), {"goal": goal or q, "search": query or q})
+                   for q, query, goal in parts]
+    else:
+        log.info(msgs["generating_outline"])
+        # Le plan voit aussi les sujets liés, pas seulement les pages sur le titre
+        overview = merge_pages(web_data, *rank_pages(library, topic))
+        central, outline = generate_long_outline(topic, L, system_date + L["prompts"]["system_data"].format(context=overview),
+                                                 seed_topic, topic_scope(topic, wiki_lang))
     questions = [part[0] for part, _ in outline]
     for i, question in enumerate(questions, 1):
         log.info(f"   {i}. {question}")
@@ -1710,6 +1732,7 @@ def create_podcast(
     lang: Optional[str] = None,
     theme: Optional[str] = None,
     length: str = "short",
+    parts: Optional[list[tuple[str, str, str]]] = None,
 ):
     available = scan_languages()
 
@@ -1743,7 +1766,8 @@ def create_podcast(
         log.info(f"\n🎯 Topic: {topic}\n")
         log.info(msgs["generating_content"])
         generate = generate_long_content if length == "long" else generate_full_content
-        content = clean_text(generate(topic, L, seed_topic or "", sources))
+        extra = {"parts": parts} if parts else {}
+        content = clean_text(generate(topic, L, seed_topic or "", sources, **extra))
     except BaseException:
         unload_model()
         raise
@@ -1819,8 +1843,8 @@ def _pop_arg(args: list, flag: str) -> tuple[Optional[str], list]:
     return None, args
 
 
-HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [--format FORMAT] [--debug] [TITLE]
-       run.bat [--lang LANG] [--theme THEME] [--format FORMAT] [--debug] [TITLE]
+HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [--format FORMAT] [--plan FILE] [--debug] [TITLE]
+       run.bat [--lang LANG] [--theme THEME] [--format FORMAT] [--plan FILE] [--debug] [TITLE]
 
 Generate a podcast (script, audio and subtitles) on a given topic.
 
@@ -1837,6 +1861,10 @@ Options:
                  short (or court): about 10 minutes. long: at least three times
                  longer, wider research, each part split into 5 sub-parts; takes
                  much longer to generate. Default: short.
+  --plan FILE    Your own parts for the long format, one question per line
+                 (optionally: question | search keywords | what it explains).
+                 Needs --format long and a TITLE. A relative path is read from
+                 the project folder.
   --debug        Also show the [DEBUG] log lines.
   -h, --help     Show this help and exit.
 
@@ -1871,6 +1899,19 @@ if __name__ == "__main__":
         print(f"--format : valeur attendue parmi {', '.join(FORMATS)}", file=sys.stderr)
         sys.exit(2)
 
+    had_plan = "--plan" in args
+    plan_arg, args = _pop_arg(args, "--plan")
+    parts = None
+    if had_plan:
+        try:
+            parts = read_plan(plan_arg or "")
+        except (OSError, UnicodeDecodeError) as e:
+            sys.exit(f"--plan : fichier illisible ({e})")
+        if not parts:
+            sys.exit("--plan : aucune partie dans le fichier")
+        if length != "long" or not args:
+            sys.exit("--plan demande --format long et un titre")
+
     if lang_arg:
         lang_arg = lang_arg.lower()
 
@@ -1878,7 +1919,7 @@ if __name__ == "__main__":
         leftover = " ".join(args)
 
     try:
-        create_podcast(topic=(leftover if args else None), lang=lang_arg, theme=theme_arg, length=length)
+        create_podcast(topic=(leftover if args else None), lang=lang_arg, theme=theme_arg, length=length, parts=parts)
     except Exception:
         log.exception("Échec de la génération du podcast")
         sys.exit(1)
