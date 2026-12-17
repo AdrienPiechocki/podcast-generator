@@ -105,6 +105,10 @@ LONG_TOPIC_SOURCES = 6
 MAX_RELATED_SUBJECTS = 8
 RELATED_PAGES = 4
 EXPAND_TRIES = 2
+# Une sous-partie à qui le retrait des redites enlève cette part de ses mots ne se tient plus :
+# elle est réécrite d'un bloc, un complément collé à la suite ne réparerait pas les trous
+MAX_CUT_SHARE = 0.25
+REWRITE_TRIES = 2
 # Résumé des parties précédentes : le texte entier ne tiendrait plus dans le contexte
 MAX_COVERED_CHARS = 6000
 now = datetime.now()
@@ -1294,6 +1298,31 @@ def trim_words(text: str, limit: int = SUBPART_MAX_WORDS) -> str:
     return "\n\n".join(p for p in paragraphs if p)
 
 
+def too_cut(before: str, after: str) -> bool:
+    return word_count(after) < word_count(before) * (1 - MAX_CUT_SHARE)
+
+
+def dedup_subpart(text: str, section: str, previous_texts: list[str], L: dict, system_prompt: str) -> str:
+    """Retire les redites. Un texte trop amputé est réécrit ; si les réécritures le sont aussi,
+    on garde la dernière entière : une redite gêne moins qu'un texte décousu."""
+    back_reference = dedup_reference(L)
+    kept = drop_repeated_sentences(text, previous_texts, back_reference=back_reference)
+    for _ in range(REWRITE_TRIES):
+        if not too_cut(text, kept):
+            return kept
+        log.info(L["log_messages"]["rewriting_subpart"].format(section=section))
+        removed = [s for p in text.split("\n\n") for s in SENTENCE_END.split(p.strip()) if s not in kept]
+        prompt = L["prompts"]["subpart_rewrite"].format(
+            section=section, text=kept, removed="\n".join(f"- {s}" for s in removed), style=L["target_style"])
+        raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=1600)
+        rewritten = clean_text(extract_tag(raw, "P") or raw)
+        if not rewritten:
+            break
+        text = rewritten
+        kept = drop_repeated_sentences(text, previous_texts, back_reference=back_reference)
+    return text if too_cut(text, kept) else kept
+
+
 def expand_subpart(text: str, section: str, previous_texts: list[str], L: dict, system_prompt: str) -> str:
     """Complète une sous-partie trop courte avec des faits pas encore dits."""
     for _ in range(EXPAND_TRIES):
@@ -1384,7 +1413,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
             text = generate_section(topic, section, role["goal"], texts, others, L, section_prompt,
                                     own_points, other_points, earlier)
             previous = written + texts
-            text = drop_repeated_sentences(text, previous, back_reference=dedup_reference(L))
+            text = dedup_subpart(text, section, previous, L, section_prompt)
             text = trim_words(expand_subpart(text, section, previous, L, section_prompt))
             if not text:
                 continue
@@ -1397,7 +1426,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
 
         # La relecture ne doit pas faire repasser une sous-partie sous la longueur demandée
         reviewed = remove_repeated_passages(texts, L)
-        texts = [new if word_count(new) >= min(SUBPART_MIN_WORDS, word_count(old)) else old
+        texts = [new if word_count(new) >= min(SUBPART_MIN_WORDS, word_count(old)) and not too_cut(old, new) else old
                  for old, new in zip(texts, reviewed)]
 
         # Les transitions viennent après les retraits de redites, qui les prendraient pour telles

@@ -112,6 +112,8 @@ run.bat --lang en "Containerization in critical environments"
 
 The five parts of the plan are each split into 5 sub-parts of 250 to 500 words, joined by transitions, between an introduction that states the central question and the plan, and a conclusion that answers it. Research is wider: the subjects related to the topic that the first pages mention are searched too, and each sub-part has its own search.
 
+A sub-part that loses a quarter of its words to the removal of repeated sentences is rewritten as a whole.
+
 A sub-part stays shorter when the documentation has nothing more to say (it is logged). Generation takes several times longer than the short format.
 
 ### Output files
