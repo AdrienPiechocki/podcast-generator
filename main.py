@@ -197,16 +197,17 @@ NO_WEB_DATA = "Pas de données web récentes disponibles."
 SEARCH_ATTEMPTS = 3
 SEARCH_RETRY_DELAY = 2  # secondes, doublées à chaque nouvel essai
 
-def fetch_article(url: str) -> str:
-    """Texte principal d'une page, ou chaîne vide si elle est illisible."""
+def fetch_article(url: str) -> tuple[str, str]:
+    """Texte principal d'une page et sa date de publication, ou chaînes vides si elles manquent."""
     try:
         html = trafilatura.fetch_url(url)
         # Le Markdown garde les niveaux d'intertitres
         text = (trafilatura.extract(html, output_format="markdown") or "") if html else ""
-        return re.sub(r'(?m)^\\?\[modifier.*\n?|\*\*|</?su[bp]>', '', text)
+        date = trafilatura.extract_metadata(html).date if text else None
+        return re.sub(r'(?m)^\\?\[modifier.*\n?|\*\*|</?su[bp]>', '', text), date or ""
     except Exception as e:
         log.debug(f"Lecture impossible de {url} : {e}")
-        return ""
+        return "", ""
 
 def plain_text(text: str) -> str:
     """Sans accents ni majuscules."""
@@ -366,7 +367,8 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
             seen.add(href)
 
             # L'article complet, à défaut l'extrait du moteur de recherche
-            page = (articles.get(href) or r.get('body', '')).strip()
+            article, published = articles.get(href, ("", ""))
+            page = (article or r.get('body', '')).strip()
             # Une page qui ne cite pas le sujet parle d'autre chose : le modèle lui attribuerait son contenu
             if not names_subject(f"{r.get('title', '')}\n{page}", names):
                 log.debug(f"Page hors sujet, écartée : {href}")
@@ -375,7 +377,8 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
             if len(text) < 80 or text[:60].lower() in seen:
                 continue
             seen.add(text[:60].lower())
-            context_parts.append(f"Titre: {r.get('title', '')}\nSource: {href}\n{text}\n")
+            dated = f"Date: {published}\n" if article and published else ""
+            context_parts.append(f"Titre: {r.get('title', '')}\nSource: {href}\n{dated}{text}\n")
 
         if len(context_parts) >= max_sources:
             break
