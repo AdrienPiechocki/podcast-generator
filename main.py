@@ -1272,13 +1272,29 @@ def topic_scope(topic: str, wiki_lang: str) -> str:
     return "\n\n".join(passages) or "-"
 
 
-def part_belongs(question: str, goal: str, topic: str, scope: str, L: dict) -> bool:
-    """Le thème est-il traité dans ce sujet précis, et pas dans le reste d'un ensemble plus grand ?
-    Les pages trouvées débordent souvent du sujet : on juge sur sa composition (`scope`)."""
-    answer = call_llm(L["prompts"]["plan_check"].format(topic=topic, question=question, goal=goal, scope=scope),
+def topic_divisions(topic: str, scope: str, L: dict) -> tuple[list[str], int]:
+    """(divisions de l'ensemble dont le sujet fait partie, numéro de celle qu'est le sujet).
+    Liste vide quand le sujet n'est pas une partie d'un ensemble, ou qu'on ne sait pas laquelle."""
+    raw = call_llm(L["prompts"]["topic_divisions"].format(topic=topic, scope=scope), temperature=0, max_tokens=500)
+    divisions = extract_tag_list(raw, "E")
+    own = re.search(r"\d+", extract_tag(raw, "S") or "")
+    log.debug(f"Divisions de l'ensemble : {divisions}, sujet : {own and own.group()}")
+    if len(divisions) < 2 or not own or not 1 <= int(own.group()) <= len(divisions):
+        return [], 0
+    return divisions, int(own.group())
+
+
+def part_belongs(question: str, goal: str, topic: str, divisions: list[str], own: int, L: dict) -> bool:
+    """Le thème est-il traité dans la division qu'est le sujet ? Le modèle ne donne qu'un numéro :
+    interrogé par oui ou non, il accepte « Prima secundae » dans la « Prima pars »."""
+    if not divisions:
+        return True
+    listed = "\n".join(f"{i}. {name}" for i, name in enumerate(divisions, 1))
+    answer = call_llm(L["prompts"]["plan_check"].format(topic=topic, question=question, goal=goal, divisions=listed),
                       temperature=0, max_tokens=300)
     log.debug(f"Partie dans le sujet ? {question} → {answer}")
-    return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
+    found = re.search(r"\d+", extract_tag(answer, "D") or "")
+    return not found or int(found.group()) == own
 
 
 def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = "", scope: str = "-") -> tuple[str, list[tuple[tuple[str, str, str], dict]]]:
@@ -1286,6 +1302,7 @@ def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = 
     les cinq rôles fixes du format court."""
     prompt = L["prompts"]["long_outline"].format(topic=topic, theme=theme or topic)
     prompt += L["prompts"]["plan_scope"].format(scope=scope)
+    divisions, own = topic_divisions(topic, scope, L) if scope != "-" else ([], 0)
     verdicts: dict[str, bool] = {}
     rejected: list[str] = []
     best: tuple[str, list] = ("", [])
@@ -1298,7 +1315,7 @@ def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = 
         for question, query, goal in proposed:
             if question not in verdicts:
                 verdicts[question] = (question_on_topic(question, topic, L)
-                                      and part_belongs(question, goal or question, topic, scope, L))
+                                      and part_belongs(question, goal or question, topic, divisions, own, L))
             if not verdicts[question] or same_question(question, seen):
                 log.warning(f"Question hors sujet ou redite, écartée : {question}")
                 rejected.append(question)
