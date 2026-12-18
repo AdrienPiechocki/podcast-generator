@@ -108,6 +108,7 @@ RELATED_PAGES = 4
 EXPAND_TRIES = 2
 # Une sous-partie à qui le retrait des redites enlève cette part de ses mots ne se tient plus :
 # elle est réécrite d'un bloc, un complément collé à la suite ne réparerait pas les trous
+MIN_PARAGRAPH_WORDS = 60  # en dessous, un paragraphe est un fragment
 MAX_CUT_SHARE = 0.25
 REWRITE_TRIES = 2
 # Résumé des parties précédentes : le texte entier ne tiendrait plus dans le contexte
@@ -1431,6 +1432,43 @@ def trim_words(text: str, limit: int = SUBPART_MAX_WORDS) -> str:
     return "\n\n".join(p for p in paragraphs if p)
 
 
+def merge_paragraphs(text: str, minimum: int = MIN_PARAGRAPH_WORDS) -> str:
+    """Un paragraphe trop court est joint au suivant : les retraits de redites en laissent de tout petits."""
+    blocks: list[str] = []
+    for paragraph in (p.strip() for p in text.split("\n\n") if p.strip()):
+        if blocks and word_count(blocks[-1]) < minimum:
+            blocks[-1] = f"{blocks[-1]} {paragraph}"
+        else:
+            blocks.append(paragraph)
+    if len(blocks) > 1 and word_count(blocks[-1]) < minimum:
+        blocks[-2] = f"{blocks[-2]} {blocks.pop()}"
+    return "\n\n".join(blocks)
+
+
+def is_choppy(text: str) -> bool:
+    paragraphs = [p for p in text.split("\n\n") if p.strip()]
+    return len(paragraphs) >= 3 and word_count(text) / len(paragraphs) < MIN_PARAGRAPH_WORDS
+
+
+def smooth_subpart(text: str, section: str, L: dict, system_prompt: str) -> str:
+    """Les retraits de redites et les compléments laissent parfois des paragraphes d'une phrase, des
+    renvois sans objet (« la seconde est… ») : le modèle relie le texte sans y ajouter un fait."""
+    if not is_choppy(text):
+        return merge_paragraphs(text)
+    log.info(L["log_messages"]["smoothing_subpart"].format(section=section))
+    try:
+        raw = call_llm(L["prompts"]["subpart_smooth"].format(section=section, text=text, style=L["target_style"]),
+                       system_prompt, temperature=0.3, max_tokens=1600)
+    except GenerationError:
+        return merge_paragraphs(text)
+    new = clean_text(extract_tag(raw, "P") or "")
+    # Rien de nouveau (aucun nombre), rien de perdu (la longueur reste), et plus de fragments
+    if (not new or numbers(new) - numbers(text) or word_count(new) < word_count(text) * 0.8
+            or word_count(new) > word_count(text) * 1.15 or is_choppy(new)):
+        return merge_paragraphs(text)
+    return new
+
+
 def too_cut(before: str, after: str) -> bool:
     return word_count(after) < word_count(before) * (1 - MAX_CUT_SHARE)
 
@@ -1562,6 +1600,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         earlier = "\n".join(s["ideas"] for s in summaries)[-MAX_COVERED_CHARS:]
         texts: list[str] = []
         asked: list[str] = []  # la question de chaque texte gardé
+        prompts: list[str] = []  # et le prompt système, avec sa documentation
         for i, (section, own_points, data) in enumerate(subparts):
             done += 1
             log.info(msgs["generating_section"].format(i=done, total=total, section=section))
@@ -1579,6 +1618,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
                 log.warning(msgs["short_subpart"].format(section=section, words=word_count(text)))
             texts.append(text)
             asked.append(section)
+            prompts.append(section_prompt)
         if not texts:
             continue
 
@@ -1586,6 +1626,8 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         reviewed = remove_repeated_passages(texts, L)
         texts = [new if word_count(new) >= min(SUBPART_MIN_WORDS, word_count(old)) and not too_cut(old, new) else old
                  for old, new in zip(texts, reviewed)]
+
+        texts = [smooth_subpart(text, section, L, prompt) for text, section, prompt in zip(texts, asked, prompts)]
 
         # Les transitions viennent après les retraits de redites, qui les prendraient pour telles
         for i, text in enumerate(texts):
