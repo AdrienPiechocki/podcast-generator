@@ -1264,6 +1264,16 @@ def find_related_subjects(topic: str, documentation: str, L: dict) -> list[tuple
     return list(related.values())[:MAX_RELATED_SUBJECTS]
 
 
+def mention(name: str, documentation: str, limit: int = 300) -> str:
+    """La première phrase de la documentation qui cite le nom : « l'homme » ne veut rien dire seul, il
+    désigne l'âme et l'intellect dans un traité, les actes humains dans un autre."""
+    key = plain_text(name)
+    for sentence in SENTENCE_END.split(documentation):
+        if key in plain_text(sentence):
+            return " ".join(sentence.split())[:limit]
+    return ""
+
+
 def research_related(topic: str, web_data: str, wiki_lang: str, L: dict,
                      divisions: list[str] = (), own: int = 0) -> list[str]:
     """Pages sur le sujet et sur les sujets voisins qu'elles citent. Quand le sujet n'est qu'une partie
@@ -1271,7 +1281,7 @@ def research_related(topic: str, web_data: str, wiki_lang: str, L: dict,
     est le premier tome) est écarté : il emmènerait l'épisode hors des limites du sujet."""
     library = split_pages(web_data)
     for name, query in find_related_subjects(topic, web_data, L):
-        if not part_belongs(name, name, topic, divisions, own, L):
+        if not related_belongs(name, f"{query} : {mention(name, web_data)}", topic, divisions, own, L):
             log.info(L["log_messages"]["related_dropped"].format(subject=name))
             continue
         log.info(L["log_messages"]["related_subject"].format(subject=name))
@@ -1325,6 +1335,20 @@ def part_belongs(question: str, goal: str, topic: str, divisions: list[str], own
     log.debug(f"Partie dans le sujet ? {question} → {answer}")
     found = re.search(r"\d+", extract_tag(answer, "D") or "")
     return not found or int(found.group()) == own
+
+
+def related_belongs(name: str, context: str, topic: str, divisions: list[str], own: int, L: dict) -> bool:
+    """Un sujet voisin reste si la division du sujet en traite, même en partie : le modèle donne tous
+    les numéros concernés. Un seul numéro écartait « le Fils » (le Christ de la dernière partie)
+    alors que les personnes divines sont dans la première."""
+    if not divisions:
+        return True
+    listed = "\n".join(f"{i}. {division}" for i, division in enumerate(divisions, 1))
+    answer = call_llm(L["prompts"]["related_check"].format(topic=topic, name=name, context=context, divisions=listed),
+                      temperature=0, max_tokens=300)
+    log.debug(f"Sujet lié dans le sujet ? {name} → {answer}")
+    numbers_found = re.findall(r"\d+", extract_tag(answer, "D") or "")
+    return not numbers_found or own in {int(n) for n in numbers_found}
 
 
 def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = "", scope: str = "-",
