@@ -109,6 +109,8 @@ SAME_QUESTION_SHARE = 0.6
 PART_SEARCHES = 6
 MIN_PART_PAGES = 4
 SUBPART_PAGES = 6
+# Caractères que garde une sous-partie de la page commune à toute la partie (l'article du sujet)
+SHARED_PAGE_CHARS = 1500
 MIN_SUBPART_PAGES = 2
 # Recherche élargie : pages sur le sujet, puis sur les sujets voisins qu'elles citent
 LONG_TOPIC_SOURCES = 6
@@ -828,7 +830,7 @@ def remove_repeated_passages(sections: list[str], L: dict) -> list[str]:
     return result
 
 
-def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str, own_points: str = "", other_points: str = "", earlier: str = "") -> str:
+def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str, own_points: str = "", other_points: str = "", earlier: str = "", rules: str = "") -> str:
     """`earlier` : résumé de ce qui précède `previous_texts`, quand tout redonner prendrait trop de place."""
     # Le texte entier : un résumé ne dit pas quels termes ont déjà été expliqués
     already_covered = ""
@@ -842,6 +844,9 @@ def generate_section(topic: str, section: str, goal: str, previous_texts: list[s
         for label, points in (("own_points_label", own_points), ("other_points_label", other_points))
         if points and label in L["prompts"]
     )
+    # Ce que l'auteur du plan demande de ne pas faire : respecté, sans devenir un fait ni une phrase du texte
+    if rules and "writing_rules_label" in L["prompts"]:
+        scope = "\n".join(filter(None, [scope, L["prompts"]["writing_rules_label"].format(rules=rules)]))
 
     base_prompt_kwargs = dict(
         topic=topic,
@@ -1182,6 +1187,12 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
         elif re.search(r"\[OK\]", answer):
             log.debug(f"Fausse alerte : {sentence}")
             continue
+        # Une comparaison que ni la correction ni les sources ne tiennent (« l'équivalent de la France ») est
+        # souvent fausse : mieux vaut la retirer que la laisser à vérifier. Même garde que plus haut
+        comparison = L.get("comparison")
+        if (new is None and comparison and re.search(comparison, sentence, re.IGNORECASE) and not doubt["alone"]
+                and not (back_reference and re.match(back_reference, doubt["following"]))):
+            new = ""
         if new is not None:
             pattern = re.escape(sentence) + ("" if new else r"[ \t]*")
             content = re.sub(pattern, lambda _: new, content, count=1)
@@ -1408,6 +1419,22 @@ def subpart_serves_part(sub: str, part: str, goal: str, topic: str, L: dict) -> 
     return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
 
 
+def split_goal(goal: str, L: dict) -> tuple[str, str]:
+    """(contenu, consignes de rédaction) de l'objectif d'une partie. Le contenu dit quoi expliquer ; les consignes
+    disent ce qu'on omet ou comment on le traite (« sans mode d'emploi ») : le modèle en ferait des faits à affirmer.
+    Dans le doute, tout reste du contenu."""
+    if "goal_split" not in L["prompts"]:
+        return goal, ""
+    try:
+        raw = call_llm(L["prompts"]["goal_split"].format(goal=goal), temperature=0, max_tokens=300)
+    except GenerationError:
+        return goal, ""
+    content = (extract_tag(raw, "C") or "").strip()
+    rules = (extract_tag(raw, "R") or "").strip()
+    # Un contenu vide, ou une réponse sans balises : l'objectif est gardé tel quel
+    return (content, "" if rules.lower() in ("-", "aucune", "none") else rules) if content else (goal, "")
+
+
 def same_asked(question: str, accepted: list[str], goal: str, L: dict) -> bool:
     """La question redemande-t-elle ce qu'une sous-partie déjà retenue demande ? Des synonymes (« étrangeté »,
     « altérité ») échappent à la comparaison des mots. Seul un « oui » l'écarte ; deux questions qui
@@ -1509,6 +1536,14 @@ def source_of(page: str) -> str:
     return re.sub(r"(://\w+)\.m\.", r"\1.", unquote(found.group(1))) if found else page
 
 
+def focus_page(page: str, focus: str, limit: int = SHARED_PAGE_CHARS) -> str:
+    """La page réduite à ce qui répond au sujet, avec son titre et son adresse. Donnée entière à chaque
+    sous-partie, l'article d'un jeu leur fait redire à toutes les mêmes faits."""
+    head = re.match(r"(?:(?:Titre|Source|Date): .*\n)+", page)
+    start = head.end() if head else 0
+    return page[:start] + relevant_excerpt(page[start:].strip(), focus, limit) + "\n"
+
+
 def research_part(topic: str, part: tuple[str, str, str], role: dict, library: list[str], wiki_lang: str, L: dict) -> list[str]:
     """Les pages d'une partie, cherchées avant d'en choisir les sous-parties : une recherche pour la partie,
     puis une pour chaque chose que son objectif liste. Les sous-parties se choisissent dans ce qui est trouvé,
@@ -1573,7 +1608,8 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
     documented, seen, used = [], list(taken), set()
     for _ in range(SUBPART_ROUNDS):
         prompt = L["prompts"]["subpart_outline"].format(
-            topic=topic, part=question, goal=role["goal"], count=count,
+            topic=topic, part=question, count=count,
+            goal=role["goal"] + (L["prompts"]["outline_rules"].format(rules=role["rules"]) if role.get("rules") else ""),
             others="\n".join(f"- {q}" for q in other_parts),
             taken="\n".join(f"- {q}" for q in seen) or "-")
         raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=1200)
@@ -1605,7 +1641,7 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
             if len(best) < MIN_SUBPART_PAGES:
                 best = split_pages(get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)) + best
             used.update(source_of(p) for p in best)
-            documented.append((sub, points, merge_pages(*best, *pages[:1])))
+            documented.append((sub, points, merge_pages(*best, *(focus_page(p, f"{sub} {sub_query}") for p in pages[:1]))))
         if len(documented) == count:
             break
     return documented
@@ -1765,8 +1801,10 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     if parts:
         # Le plan de l'utilisateur est suivi tel quel : ni contrôle, ni remplacement
         central = ""
-        outline = [((q, query or f"{topic} {q}", ""), {"goal": goal or q, "search": query or q})
-                   for q, query, goal in parts]
+        outline = []
+        for q, query, goal in parts:
+            content, rules = split_goal(goal, L) if goal else (q, "")
+            outline.append(((q, query or f"{topic} {q}", ""), {"goal": content, "rules": rules, "search": query or q}))
     else:
         log.info(msgs["generating_outline"])
         # Le plan voit aussi les sujets liés, pas seulement les pages sur le titre
@@ -1811,7 +1849,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
             others = [q for q, _, _ in subparts if q != section]
             other_points = ", ".join(p for j, (_, p, _) in enumerate(subparts) if j != i and p)
             text = generate_section(topic, section, role["goal"], texts, others, L, section_prompt,
-                                    own_points, other_points, earlier)
+                                    own_points, other_points, earlier, role.get("rules", ""))
             previous = written + texts
             text = dedup_subpart(text, section, previous, L, section_prompt)
             text = trim_words(expand_subpart(text, section, previous, L, section_prompt))
