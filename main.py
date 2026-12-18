@@ -1472,7 +1472,10 @@ def merge_paragraphs(text: str, minimum: int = MIN_PARAGRAPH_WORDS) -> str:
         else:
             blocks.append(paragraph)
     if len(blocks) > 1 and word_count(blocks[-1]) < minimum:
-        blocks[-2] = f"{blocks[-2]} {blocks.pop()}"
+        # Le dernier bloc d'abord retiré : « blocks[-2] = … blocks.pop() » viserait, une fois la liste
+        # raccourcie, le bloc d'avant (doublon et perte de paragraphe), ou n'existerait plus à deux blocs
+        last = blocks.pop()
+        blocks[-1] = f"{blocks[-1]} {last}"
     return "\n\n".join(blocks)
 
 
