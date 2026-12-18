@@ -1263,10 +1263,16 @@ def find_related_subjects(topic: str, documentation: str, L: dict) -> list[tuple
     return list(related.values())[:MAX_RELATED_SUBJECTS]
 
 
-def research_related(topic: str, web_data: str, wiki_lang: str, L: dict) -> list[str]:
-    """Pages sur le sujet et sur les sujets voisins qu'elles citent."""
+def research_related(topic: str, web_data: str, wiki_lang: str, L: dict,
+                     divisions: list[str] = (), own: int = 0) -> list[str]:
+    """Pages sur le sujet et sur les sujets voisins qu'elles citent. Quand le sujet n'est qu'une partie
+    d'un ensemble, un sujet voisin traité dans une autre partie (ses lois, pour une œuvre dont le sujet
+    est le premier tome) est écarté : il emmènerait l'épisode hors des limites du sujet."""
     library = split_pages(web_data)
     for name, query in find_related_subjects(topic, web_data, L):
+        if not part_belongs(name, name, topic, divisions, own, L):
+            log.info(L["log_messages"]["related_dropped"].format(subject=name))
+            continue
         log.info(L["log_messages"]["related_subject"].format(subject=name))
         # La page doit citer le sujet voisin (« sur » devant : sa majuscule le marque comme nom propre)
         found = get_web_context(query, default="", max_sources=MAX_SOURCES_PER_SUBJECT,
@@ -1320,12 +1326,14 @@ def part_belongs(question: str, goal: str, topic: str, divisions: list[str], own
     return not found or int(found.group()) == own
 
 
-def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = "", scope: str = "-") -> tuple[str, list[tuple[tuple[str, str, str], dict]]]:
+def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = "", scope: str = "-",
+                          divisions: Optional[list[str]] = None, own: int = 0) -> tuple[str, list[tuple[tuple[str, str, str], dict]]]:
     """(question centrale, [(partie, rôle)]) : un plan de dissertation propre au sujet, et non
     les cinq rôles fixes du format court."""
     prompt = L["prompts"]["long_outline"].format(topic=topic, theme=theme or topic)
     prompt += L["prompts"]["plan_scope"].format(scope=scope)
-    divisions, own = topic_divisions(topic, scope, L) if scope != "-" else ([], 0)
+    if divisions is None:
+        divisions, own = topic_divisions(topic, scope, L) if scope != "-" else ([], 0)
     verdicts: dict[str, bool] = {}
     rejected: list[str] = []
     best: tuple[str, list] = ("", [])
@@ -1500,7 +1508,9 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     system_prompt = system_date + L["prompts"]["system_data"].format(context=web_data)
 
     log.info(msgs["researching_related"])
-    library = research_related(topic, web_data, wiki_lang, L)
+    scope = topic_scope(topic, wiki_lang)
+    divisions, own = topic_divisions(topic, scope, L) if scope != "-" else ([], 0)
+    library = research_related(topic, web_data, wiki_lang, L, divisions, own)
     recorded: set[str] = set()
 
     def record(title: str, pages: list[str]) -> None:
@@ -1522,7 +1532,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         # Le plan voit aussi les sujets liés, pas seulement les pages sur le titre
         overview = merge_pages(web_data, *rank_pages(library, topic))
         central, outline = generate_long_outline(topic, L, system_date + L["prompts"]["system_data"].format(context=overview),
-                                                 seed_topic, topic_scope(topic, wiki_lang))
+                                                 seed_topic, scope, divisions, own)
     questions = [part[0] for part, _ in outline]
     for i, question in enumerate(questions, 1):
         log.info(f"   {i}. {question}")
