@@ -257,6 +257,7 @@
   "log_messages": {
     "subpart_strays": "↩️ Sous-partie écartée, elle s'écarte de la partie : {section}",
     "subpart_same_pages": "↩️ Sous-partie écartée, ses sources sont celles d'une autre sous-partie : {section}",
+    "subpart_undocumented": "↩️ Sous-partie écartée, la documentation ne la couvre pas : {section}",
     "subpart_dropped": "↩️ Sous-partie écartée, traitée dans une autre partie de l'ensemble : {section}",
     "smoothing_subpart": "🧵 Sous-partie décousue, mise en suite : {section}",
     "related_dropped": "↩️ Sujet lié écarté, traité dans une autre partie de l'ensemble : {subject}",

@@ -256,6 +256,7 @@
   "log_messages": {
     "subpart_strays": "↩️ Sub-part dropped, it strays from its part: {section}",
     "subpart_same_pages": "↩️ Sub-part dropped, its sources are those of another sub-part: {section}",
+    "subpart_undocumented": "↩️ Sub-part dropped, the documentation does not cover it: {section}",
     "subpart_dropped": "↩️ Sub-part dropped, treated in another part of the whole: {section}",
     "smoothing_subpart": "🧵 Disjointed sub-part, smoothing it: {section}",
     "related_dropped": "↩️ Related subject dropped, treated in another part of the whole: {subject}",
