@@ -112,6 +112,9 @@ SUBPART_PAGES = 6
 # Caractères que garde une sous-partie de la page commune à toute la partie (l'article du sujet)
 SHARED_PAGE_CHARS = 1500
 MIN_SUBPART_PAGES = 2
+# Termes que la passe de définitions ajoute au plus, et mots d'une définition
+MAX_DEFINITIONS = 12
+MAX_DEFINITION_WORDS = 35
 # Recherche élargie : pages sur le sujet, puis sur les sujets voisins qu'elles citent
 LONG_TOPIC_SOURCES = 6
 MAX_RELATED_SUBJECTS = 8
@@ -230,15 +233,15 @@ MAX_PARAGRAPH_CHARS = 600
 FILLER_WORDS = "comment pourquoi quels quelles quelle etaient etait sont avec dans pour cette leurs entre rapport concretement exemple chaque deux plus"
 NOISE_DOMAINS = ("pinterest", "reddit", "quora", "forum", "amazon", "ebay", "youtube")
 NO_WEB_DATA = "Pas de données web récentes disponibles."
-# Les moteurs bloquent par moments les requêtes automatiques : on insiste un peu
-SEARCH_ATTEMPTS = 3
-# Un nouvel essai change de moteurs. Noms de ddgs : « bing » et « google » n'en sont pas (ce sont des
-# fournisseurs) et retombent sur « auto ». Le moteur « duckduckgo » expire parfois, d'où d'abord les autres
-# (1 s, mais ils ne trouvent rien une fois sur quatre), puis « auto » (fiable, plus lent)
-SEARCH_BACKENDS = ["yahoo,brave,mojeek,startpage", "auto", "yahoo,brave,mojeek,startpage"]
-SEARCH_RETRY_DELAY = 2  # secondes, doublées à chaque nouvel essai
-# Après autant de recherches échouées d'affilée, le moteur bloque : un seul essai jusqu'à ce qu'il réponde
+# Les moteurs bloquent par moments les requêtes automatiques : on insiste, chaque essai sur d'autres moteurs.
+# Mesure sur des requêtes qui avaient échoué : « auto » répond 2 fois sur 3, « bing,google » et le groupe
+# yahoo/brave/mojeek/startpage une fois sur deux ; brave, mojeek et startpage seuls jamais, duckduckgo expire
+SEARCH_ATTEMPTS = 4
+SEARCH_BACKENDS = ["auto", "yahoo,brave,mojeek,startpage", "bing,google", "auto"]
+SEARCH_RETRY_DELAY = 1  # secondes, doublées à chaque nouvel essai
+# Après autant de recherches échouées d'affilée, le moteur bloque : moins d'essais jusqu'à ce qu'il réponde
 SEARCH_BLOCKED_AFTER = 2
+SEARCH_BLOCKED_ATTEMPTS = 2
 
 def fetch_article(url: str) -> tuple[str, str]:
     """Texte principal d'une page et sa date de publication, ou chaînes vides si elles manquent."""
@@ -366,7 +369,7 @@ failed_searches = 0  # d'affilée
 
 def search_web(query: str) -> list[dict]:
     global failed_searches
-    attempts = 1 if failed_searches >= SEARCH_BLOCKED_AFTER else SEARCH_ATTEMPTS
+    attempts = SEARCH_BLOCKED_ATTEMPTS if failed_searches >= SEARCH_BLOCKED_AFTER else SEARCH_ATTEMPTS
     for attempt in range(1, attempts + 1):
         try:
             with suppress_all_output():
@@ -830,7 +833,7 @@ def remove_repeated_passages(sections: list[str], L: dict) -> list[str]:
     return result
 
 
-def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str, own_points: str = "", other_points: str = "", earlier: str = "", rules: str = "") -> str:
+def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str, own_points: str = "", other_points: str = "", earlier: str = "", rules: str = "", define: bool = True) -> str:
     """`earlier` : résumé de ce qui précède `previous_texts`, quand tout redonner prendrait trop de place."""
     # Le texte entier : un résumé ne dit pas quels termes ont déjà été expliqués
     already_covered = ""
@@ -848,14 +851,19 @@ def generate_section(topic: str, section: str, goal: str, previous_texts: list[s
     if rules and "writing_rules_label" in L["prompts"]:
         scope = "\n".join(filter(None, [scope, L["prompts"]["writing_rules_label"].format(rules=rules)]))
 
+    # Format long : les définitions viennent d'une passe sur le texte entier (add_definitions), une par terme
+    if not define and "no_definitions" in L["prompts"]:
+        scope = "\n".join(filter(None, [scope, L["prompts"]["no_definitions"]]))
+
     base_prompt_kwargs = dict(
+        terms=L["prompts"]["terms_rule"] if define else "",
         topic=topic,
         section=section,
         goal=goal,
         already_covered=already_covered,
         other_sections=", ".join(other_sections),
         scope=scope,
-        style=L["target_style"]
+        style=L["target_style"] if define else L["target_style_no_terms"]
     )
 
     prompt = L["prompts"]["section_generation"].format(**base_prompt_kwargs)
@@ -1147,6 +1155,38 @@ def repeats_neighbour(rewritten: str, doubt: dict) -> bool:
         if len(stems) >= MIN_SENTENCE_STEMS and other and len(stems & other) / len(stems) >= NEIGHBOUR_SHARE:
             return True
     return False
+
+
+def add_definitions(content: str, L: dict) -> tuple[str, int]:
+    """Texte avec la définition de ses termes techniques, une seule fois, après la phrase qui les cite en
+    premier. Le modèle ne fait que la liste des termes et leurs définitions : le texte n'est jamais réécrit."""
+    if "definitions" not in L["prompts"]:
+        return content, 0
+    try:
+        raw = call_llm(L["prompts"]["definitions"].format(text=content, count=MAX_DEFINITIONS), temperature=0.2, max_tokens=1500)
+    except GenerationError:
+        return content, 0
+    inserts: dict[int, str] = {}
+    for item in extract_tag_list(raw, "D"):
+        term, _, definition = (part.strip() for part in item.partition("|"))
+        definition = definition.rstrip()
+        # Une définition générale : sans chiffre, courte, et qui ne dit pas autre chose que le sens du terme
+        if not term or not definition or re.search(r"\d", definition) or len(definition.split()) > MAX_DEFINITION_WORDS:
+            continue
+        # Un nom propre (« Radiant AI ») ou un système de l'épisode ne se définit pas de mémoire ; les sigles (HUD) oui
+        if term[0].isupper() and not term.isupper():
+            continue
+        found = re.search(rf"(?<!\w){re.escape(term)}(?!\w)", content, re.IGNORECASE)
+        if not found:
+            continue
+        end = re.compile(r"[.!?…](?=\s|$)").search(content, found.end())
+        position = end.end() if end else len(content)
+        # Plusieurs termes dans la même phrase : leurs définitions se suivent
+        inserts[position] = f"{inserts[position]} {definition}" if position in inserts else f" {definition}"
+    # Du dernier au premier : les positions des précédents ne bougent pas
+    for position in sorted(inserts, reverse=True):
+        content = content[:position] + inserts[position] + content[position:]
+    return content, len(inserts)
 
 
 def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
@@ -1849,7 +1889,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
             others = [q for q, _, _ in subparts if q != section]
             other_points = ", ".join(p for j, (_, p, _) in enumerate(subparts) if j != i and p)
             text = generate_section(topic, section, role["goal"], texts, others, L, section_prompt,
-                                    own_points, other_points, earlier, role.get("rules", ""))
+                                    own_points, other_points, earlier, role.get("rules", ""), define=False)
             previous = written + texts
             text = dedup_subpart(text, section, previous, L, section_prompt)
             text = trim_words(expand_subpart(text, section, previous, L, section_prompt))
@@ -2120,6 +2160,9 @@ def create_podcast(
             log.info(msgs.get("checking_figures", "Checking facts..."))
             # Des centaines de phrases au format long : le contrôle n'y explique que ses refus
             label = "figure_check_brief" if length == "long" else "figure_check"
+            if length == "long":
+                content, defined = add_definitions(content, L)
+                log.info(msgs["definitions_added"].format(count=defined))
             content, changes = fix_figures(content, check_figures(content, sources, L, label), sources, L)
             # Après les corrections, qui lisent aussi des sources étrangères
             content = translate_foreign(content, L)
