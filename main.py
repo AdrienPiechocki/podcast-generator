@@ -221,6 +221,8 @@ NOISE_DOMAINS = ("pinterest", "reddit", "quora", "forum", "amazon", "ebay", "you
 NO_WEB_DATA = "Pas de données web récentes disponibles."
 # Les moteurs bloquent par moments les requêtes automatiques : on insiste un peu
 SEARCH_ATTEMPTS = 3
+# Un nouvel essai change de moteur : DuckDuckGo seul expire parfois pendant que Bing et Google répondent en 1 s
+SEARCH_BACKENDS = ["auto", "bing", "google"]
 SEARCH_RETRY_DELAY = 2  # secondes, doublées à chaque nouvel essai
 # Après autant de recherches échouées d'affilée, le moteur bloque : un seul essai jusqu'à ce qu'il réponde
 SEARCH_BLOCKED_AFTER = 2
@@ -355,7 +357,7 @@ def search_web(query: str) -> list[dict]:
         try:
             with suppress_all_output():
                 with DDGS() as ddgs:
-                    results = list(ddgs.text(query, max_results=10))
+                    results = list(ddgs.text(query, max_results=10, backend=SEARCH_BACKENDS[(attempt - 1) % len(SEARCH_BACKENDS)]))
             failed_searches = 0
             return results
         except Exception as e:
