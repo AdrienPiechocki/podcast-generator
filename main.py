@@ -95,9 +95,9 @@ MAX_QUESTION_CHARS = 300
 OUTLINE_TRIES = 3
 # ---- Format long : chaque partie du plan est divisée en sous-parties ----
 FORMATS = {"short": "short", "court": "short", "long": "long"}
-# Parties du plan, puis sous-parties de chacune (4 par défaut, réglable avec --subparts)
+# Parties du plan, puis sous-parties de chacune (3 par défaut, réglable avec --subparts)
 PARTS = 5
-SUBPARTS = 4
+SUBPARTS = 3
 MAX_SUBPARTS = 10
 SUBPART_MIN_WORDS = 250
 SUBPART_MAX_WORDS = 500
