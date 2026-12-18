@@ -433,6 +433,9 @@ failed_searches = 0  # d'affilée
 
 def search_web(query: str) -> list[dict]:
     global failed_searches
+    # Un article en tête de requête (« La guerre froide », « Le mur de Berlin ») fait chercher le mot lui-même :
+    # « La » rend Los Angeles, « Le » une page de grammaire
+    query = re.sub(r"^(?:(?:l|d|de l)['’]|(?:le|la|les|un|une|des|du|de la)\s+)", "", query.strip(), flags=re.IGNORECASE) or query
     kept = cache_get("search", query)
     if kept:
         return kept
@@ -511,8 +514,8 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
         if len(context_parts) >= max_sources:
             break
 
-    # Les moteurs refusent parfois tout : Wikipédia prend le relais
-    if not context_parts and wiki_lang:
+    # Wikipédia répond quand les moteurs ne rendent rien ou à côté : son article complète les pages trouvées
+    if len(context_parts) < max_sources and wiki_lang:
         # Wikipédia cherche les premiers mots : ceux d'un titre en forme de question ne disent rien
         for wiki_query in dict.fromkeys(q for q in (query, search_keywords(query)) if q):
             article = search_wikipedia(wiki_query, wiki_lang, seen)
