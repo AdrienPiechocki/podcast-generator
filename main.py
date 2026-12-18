@@ -1361,6 +1361,17 @@ def topic_divisions(topic: str, scope: str, L: dict) -> tuple[list[str], int]:
     return divisions, int(own.group())
 
 
+def subpart_serves_part(sub: str, part: str, goal: str, topic: str, L: dict) -> bool:
+    """La sous-partie répond-elle à sa partie, ou s'attarde-t-elle sur un détail que le sujet ne fait que
+    contenir (une guerre de l'univers d'un jeu, dans l'histoire de ce jeu) ? Seul un « non » l'écarte."""
+    if "subpart_check" not in L["prompts"]:
+        return True
+    answer = call_llm(L["prompts"]["subpart_check"].format(topic=topic, part=part, goal=goal, question=sub),
+                      temperature=0, max_tokens=200)
+    log.debug(f"Sous-partie dans sa partie ? {sub} → {answer}")
+    return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
+
+
 def part_belongs(question: str, goal: str, topic: str, divisions: list[str], own: int, L: dict) -> bool:
     """Le thème est-il traité dans la division qu'est le sujet ? Le modèle ne donne qu'un numéro :
     interrogé par oui ou non, il accepte « Prima secundae » dans la « Prima pars »."""
@@ -1471,6 +1482,9 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
             seen.append(sub)
             if not part_belongs(sub, points or sub, topic, divisions, own, L):
                 log.info(L["log_messages"]["subpart_dropped"].format(section=sub))
+                continue
+            if not subpart_serves_part(sub, question, role["goal"], topic, L):
+                log.info(L["log_messages"]["subpart_strays"].format(section=sub))
                 continue
             own_data = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
             related = rank_pages(library, f"{sub} {sub_query}")[:RELATED_PAGES]
