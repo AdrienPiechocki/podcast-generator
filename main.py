@@ -1504,7 +1504,8 @@ def read_plan(path: str) -> list[tuple[str, str, str]]:
 def source_of(page: str) -> str:
     found = re.search(r"(?m)^Source: (.+)$", page)
     # Une même adresse s'écrit avec « %3A » ou « : » selon la source : on compare sans ces codes
-    return unquote(found.group(1)) if found else page
+    # La version mobile d'un article de Wikipédia est le même article
+    return re.sub(r"(://\w+)\.m\.", r"\1.", unquote(found.group(1))) if found else page
 
 
 def research_part(topic: str, part: tuple[str, str, str], role: dict, library: list[str], wiki_lang: str, L: dict) -> list[str]:
@@ -1536,11 +1537,11 @@ def research_part(topic: str, part: tuple[str, str, str], role: dict, library: l
     pages += split_pages(get_section_context(query, fallback=anchor, question=question, **search))
     for item in queries:
         words = item.split()
-        found = get_web_context(item, default="", max_sources=MAX_SOURCES, focus=f"{question} {item}", topic=topic)
+        found = get_web_context(item, default="", max_sources=MAX_SOURCES, focus=f"{question} {item}", wiki_lang="en", topic=topic)
         # Une recherche trop longue ne rend rien : on garde le nom du jeu et les premiers mots
         if found == "" and len(words) > 3:
             found = get_web_context(" ".join(words[:3]), default="", max_sources=MAX_SOURCES,
-                                    focus=f"{question} {item}", topic=topic)
+                                    focus=f"{question} {item}", wiki_lang="en", topic=topic)
         pages += split_pages(found)
     # Une page ne compte qu'une fois, même trouvée par plusieurs recherches
     unique: dict[str, str] = {}
@@ -1568,7 +1569,7 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
     system_prompt = system_date + L["prompts"]["system_data"].format(context=part_data)
 
     # Contrôles par sous-partie : la division, la dérive et le doublon, de petits appels sans documentation
-    documented, seen = [], list(taken)
+    documented, seen, used = [], list(taken), set()
     for _ in range(SUBPART_ROUNDS):
         prompt = L["prompts"]["subpart_outline"].format(
             topic=topic, part=question, goal=role["goal"], count=count,
@@ -1593,10 +1594,17 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
                 continue
             # Les pages de la partie qui répondent le mieux ; une recherche propre seulement si presque aucune ne
             # convient. La sous-partie n'est jamais écartée faute de documentation : elle vient de ces pages
-            best = rank_pages(pages, f"{sub} {sub_query}")[:SUBPART_PAGES]
+            # Chaque page va d'abord à la sous-partie qu'elle sert le mieux : données à toutes, elles diraient
+            # les mêmes choses dans chacune. Seule la première page (l'article du sujet) reste commune
+            ranked = rank_pages(pages, f"{sub} {sub_query}")
+            ranked = [p for p in ranked if source_of(p) != source_of(pages[0])]
+            best = [p for p in ranked if source_of(p) not in used][:SUBPART_PAGES]
+            if len(best) < MIN_SUBPART_PAGES:
+                best += [p for p in ranked if p not in best][:MIN_SUBPART_PAGES - len(best)]
             if len(best) < MIN_SUBPART_PAGES:
                 best = split_pages(get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)) + best
-            documented.append((sub, points, merge_pages(*best, part_data)))
+            used.update(source_of(p) for p in best)
+            documented.append((sub, points, merge_pages(*best, *pages[:1])))
         if len(documented) == count:
             break
     return documented
@@ -1787,6 +1795,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
 
     written: list[str] = []
     summaries: list[dict] = []
+    part_ideas: list[tuple[str, list[str]]] = []  # les idées de chaque partie, sous sa question
     body: list[str] = []
     done, total = 0, len(taken)
     for part_number, (part_question, role, subparts) in enumerate(plan):
@@ -1832,9 +1841,11 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
             body.append(text)
             summaries.append(resume_section(text, L))
         written += texts
+        part_ideas.append((part_question, [s["ideas"] for s in summaries[-len(texts):]]))
 
     log.info(msgs["generating_intro"])
-    ideas = [s["ideas"] for s in summaries]
+    # Les idées sont données par partie : en vrac, le modèle prête à une partie ce qu'une autre a dit
+    ideas = [f"« {question} »\n" + "\n".join(texts) for question, texts in part_ideas]
     plan_questions = [question for question, _, _ in plan]
     subject = f"{topic}\n{central}" if central else topic
     intro = generate_intro(subject, plan_questions, ideas, L, system_prompt, "long_intro_generation")
