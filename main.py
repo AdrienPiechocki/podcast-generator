@@ -88,6 +88,9 @@ MIN_SENTENCE_STEMS = 4
 # Passe finale sur l'intro et la conclusion, qui annoncent et résument le corps par nature :
 # plus stricte, car elles redisent plus souvent des reformulations que des phrases identiques.
 FINAL_REPEATED_SENTENCE_SHARE = 0.4
+# Entre sous-parties, qui puisent dans les mêmes pages : une reformulation partage moins de mots
+# avec sa jumelle qu'une phrase recopiée, d'où un seuil plus bas que dans une même sous-partie
+CROSS_SUBPART_SHARE = 0.4
 MAX_QUESTION_CHARS = 300
 OUTLINE_TRIES = 3
 # ---- Format long : chaque partie du plan est divisée en sous-parties ----
@@ -1560,7 +1563,7 @@ def dedup_subpart(text: str, section: str, previous_texts: list[str], L: dict, s
     """Retire les redites. Un texte trop amputé est réécrit ; si les réécritures le sont aussi,
     on garde la dernière entière : une redite gêne moins qu'un texte décousu."""
     back_reference = dedup_reference(L)
-    kept = drop_repeated_sentences(text, previous_texts, back_reference=back_reference)
+    kept = drop_repeated_sentences(text, previous_texts, CROSS_SUBPART_SHARE, back_reference)
     for _ in range(REWRITE_TRIES):
         if not too_cut(text, kept):
             return kept
@@ -1573,7 +1576,7 @@ def dedup_subpart(text: str, section: str, previous_texts: list[str], L: dict, s
         if not rewritten:
             break
         text = rewritten
-        kept = drop_repeated_sentences(text, previous_texts, back_reference=back_reference)
+        kept = drop_repeated_sentences(text, previous_texts, CROSS_SUBPART_SHARE, back_reference)
     return text if too_cut(text, kept) else kept
 
 
@@ -1586,7 +1589,7 @@ def expand_subpart(text: str, section: str, previous_texts: list[str], L: dict, 
             section=section, text=text, missing=SUBPART_MIN_WORDS - word_count(text) + 50, style=L["target_style"])
         raw = call_llm(prompt, system_prompt, temperature=0.4, max_tokens=1200)
         more = clean_text(extract_tag(raw, "P") or raw)
-        more = drop_repeated_sentences(more, [*previous_texts, text], back_reference=dedup_reference(L))
+        more = drop_repeated_sentences(more, [*previous_texts, text], CROSS_SUBPART_SHARE, dedup_reference(L))
         if not more:
             break
         text = f"{text}\n\n{more}"
