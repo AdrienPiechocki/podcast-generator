@@ -1410,15 +1410,17 @@ def read_plan(path: str) -> list[tuple[str, str, str]]:
 
 def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_parts: list[str], taken: list[str],
                   library: list[str], wiki_lang: str, system_date: str, L: dict,
-                  count: int = SUBPARTS) -> list[tuple[str, str, str]]:
-    """(question, notions, documentation) des `count` sous-parties d'une partie, dans un ordre logique."""
+                  count: int = SUBPARTS, divisions: list[str] = (), own: int = 0) -> list[tuple[str, str, str]]:
+    """(question, notions, documentation) des `count` sous-parties d'une partie, dans un ordre logique.
+    Quand le sujet n'est qu'une division d'un ensemble, une sous-partie qui relève d'une autre est écartée."""
     question, query, _ = part
     search = dict(default="", wiki_lang=wiki_lang, topic=topic)
     part_data = merge_pages(get_section_context(query, fallback=topic, question=question, **search),
                             *rank_pages(library, f"{question} {query}"))
     system_prompt = system_date + L["prompts"]["system_data"].format(context=part_data)
 
-    # Pas de contrôle de la documentation ni du sujet par sous-partie : trop long pour ce qu'il écartait
+    # Seul contrôle par sous-partie : la division, un petit appel sans documentation. Celui de la
+    # documentation, plus long, n'écartait presque rien
     documented, seen = [], list(taken)
     for _ in range(SUBPART_ROUNDS):
         prompt = L["prompts"]["subpart_outline"].format(
@@ -1432,9 +1434,12 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
             if same_question(sub, seen):
                 continue
             seen.append(sub)
-            own = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
+            if not part_belongs(sub, points or sub, topic, divisions, own, L):
+                log.info(L["log_messages"]["subpart_dropped"].format(section=sub))
+                continue
+            own_data = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
             related = rank_pages(library, f"{sub} {sub_query}")[:RELATED_PAGES]
-            documented.append((sub, points, merge_pages(own, *related, part_data)))
+            documented.append((sub, points, merge_pages(own_data, *related, part_data)))
         if len(documented) == count:
             break
     return documented
@@ -1606,7 +1611,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     for i, (part, role) in enumerate(outline):
         log.info(msgs["planning_part"].format(i=i + 1, total=len(outline), section=part[0]))
         subparts = plan_subparts(topic, part, role, [q for q in questions if q != part[0]],
-                                 taken, library, wiki_lang, system_date, L, count)
+                                 taken, library, wiki_lang, system_date, L, count, divisions, own)
         if not subparts:
             log.warning(msgs["skipping_section"].format(section=part[0]))
             continue

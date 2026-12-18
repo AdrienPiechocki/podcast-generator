@@ -252,6 +252,7 @@
     "repeat_check": "You are a podcast proofreader. Here is the text of an episode, split into numbered sentences.\nParagraphs are separated by a blank line. The first is the introduction, the last the conclusion.\n\n{text}\n\nFind the sentences to delete because they repeat what an earlier sentence already said: same fact, same figure, same idea reworded.\nRules:\n- Delete the repeat, never the first mention\n- If the introduction or conclusion repeats part of the body, delete it from the introduction or conclusion\n- Keep anything that adds a new detail, example or explanation\n- Keep transition sentences needed to follow the text\n- When in doubt, do not delete\n- Never delete every sentence of a paragraph\n\nAnswer only with the numbers, separated by commas, or \"none\".\n\nFormat:\n[D]\n3, 17, 25\n[/D]"
   },
   "log_messages": {
+    "subpart_dropped": "↩️ Sub-part dropped, treated in another part of the whole: {section}",
     "smoothing_subpart": "🧵 Disjointed sub-part, smoothing it: {section}",
     "related_dropped": "↩️ Related subject dropped, treated in another part of the whole: {subject}",
     "time_audio": "Voice",
