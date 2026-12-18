@@ -335,10 +335,18 @@ def plain_text(text: str) -> str:
     """Sans accents ni majuscules."""
     return unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
 
-def names_subject(page: str, names: set[str]) -> bool:
-    """La page cite-t-elle au moins un des noms propres du sujet ? Sans nom propre, rien à exiger."""
+def names_subject(page: str, names: set[str], topic: str = "") -> bool:
+    """La page cite-t-elle au moins un des noms propres du sujet ? Sans nom propre, rien à exiger.
+    Un simple sigle (« FDM ») ne suffit pas à écarter une page : elle parle souvent de la chose sans l'écrire,
+    elle est alors gardée si elle reprend plusieurs mots du sujet."""
     page = plain_text(page)
-    return not names or any(re.search(rf"\b{re.escape(plain_text(name))}\b", page) for name in names)
+    if not names or any(re.search(rf"\b{re.escape(plain_text(name))}\b", page) for name in names):
+        return True
+    if topic and all(name.isupper() and len(name) <= 5 for name in names):
+        # Cinq lettres : « extrusion » et « extruder » partagent un début, en français comme en anglais
+        stems = {w[:5] for w in re.findall(r"[a-z]{5,}", plain_text(topic))} - {w[:5] for w in re.findall(r"[a-z]{5,}", FILLER_WORDS)}
+        return len({s for s in stems if s in page}) >= min(2, len(stems))
+    return False
 
 def word_stems(text: str) -> set[str]:
     """Début des mots significatifs, sans accents ni majuscules."""
@@ -539,7 +547,7 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
             article, published = articles.get(href, ("", ""))
             page = drop_teasers((article or r.get('body', '')).strip())
             # Une page qui ne cite pas le sujet parle d'autre chose : le modèle lui attribuerait son contenu
-            if not names_subject(f"{r.get('title', '')}\n{page}", names):
+            if not names_subject(f"{r.get('title', '')}\n{page}", names, topic):
                 log.debug(f"Page hors sujet, écartée : {href}")
                 continue
             text = relevant_excerpt(page, f"{query} {focus}")
@@ -557,7 +565,7 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
         # Wikipédia cherche les premiers mots : ceux d'un titre en forme de question ne disent rien
         for wiki_query in dict.fromkeys(q for q in (query, search_keywords(query)) if q):
             article = search_wikipedia(wiki_query, wiki_lang, seen)
-            if article and names_subject(f"{article[0]}\n{article[2]}", names):
+            if article and names_subject(f"{article[0]}\n{article[2]}", names, topic):
                 title, href, text = article
                 text = relevant_excerpt(text.strip(), f"{query} {focus}")
                 if len(text) >= 80:
@@ -660,7 +668,7 @@ def _pick_fresh_topic(L: dict, history: dict) -> str:
     return random.choice(fresh or L["topics"])
 
 
-def generate_topic(L: dict, history: dict, theme: Optional[str] = None) -> tuple[str, Optional[str]]:
+def generate_topic(L: dict, history: dict, theme: Optional[str] = None, broad: bool = False) -> tuple[str, Optional[str]]:
     """Retourne (titre, thème de départ). Le thème vaut None pour le titre de secours."""
     seed_topic = theme or _pick_fresh_topic(L, history)
     log.info(f"🎲 Topic seed: {seed_topic}")
@@ -679,6 +687,8 @@ def generate_topic(L: dict, history: dict, theme: Optional[str] = None) -> tuple
             angles="\n".join(f"- {a}" for a in selected_angles),
             count=len(selected_angles),
         )
+        if broad:
+            prompt += L.get("topic_broad", "")
         raw = call_llm(prompt, system_prompt, extra_options=TOPIC_OPTIONS)
         titles = [t for t in (clean_title(t) for t in extract_tag_list(raw, "T")) if t]
         if not titles:
@@ -1746,7 +1756,7 @@ def research_part(topic: str, part: tuple[str, str, str], role: dict, library: l
     pages, seen_articles = [], set()
     for lang in dict.fromkeys(lang for lang in (wiki_lang, "en") if lang):
         article = search_wikipedia(query, lang, seen_articles)
-        if article and names_subject(f"{article[0]}\n{article[2]}", proper_nouns(topic)):
+        if article and names_subject(f"{article[0]}\n{article[2]}", proper_nouns(topic), topic):
             title, href, text = article
             seen_articles.add(unquote(href))
             excerpt = relevant_excerpt(text.strip(), f"{question} {role['goal']}")
@@ -2271,7 +2281,7 @@ def create_podcast(
 
     try:
         if not topic:
-            topic, seed_topic = generate_topic(L, history, theme)
+            topic, seed_topic = generate_topic(L, history, theme, broad=length == "long")
 
         log.info(f"\n🎯 Topic: {topic}\n")
         log.info(msgs["generating_content"])
