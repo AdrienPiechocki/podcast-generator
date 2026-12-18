@@ -314,6 +314,23 @@ def fetch_article(url: str) -> tuple[str, str]:
         log.debug(f"Lecture impossible de {url} : {e}")
         return "", ""
 
+# Phrases d'accroche, en français et en anglais : les pages viennent de partout, quelle que soit la langue du podcast
+TEASER = re.compile(
+    r"\b(?:l['’]article complet|le texte complet|la suite de l['’]article|dans cet article|dans ce guide|dans ce dossier|"
+    r"d[ée]couvrez|vous allez d[ée]couvrir|nous (?:verrons|allons voir|allons explorer)|cliquez|lire la suite|lisez la suite|"
+    r"en savoir plus|abonnez-vous|inscrivez-vous|"
+    r"the full (?:article|story|text)|in this (?:article|guide|post)|discover (?:how|why|what)|read more|learn more|"
+    r"click (?:here|to)|we(?:'ll| will) (?:see|explore|look)|subscribe|sign up)\b", re.IGNORECASE)
+
+def drop_teasers(text: str) -> str:
+    """Sans les phrases d'accroche (« l'article complet donne… », « découvrez… »). Elles annoncent un contenu que la page
+    n'a pas donné : le modèle en tirerait des faits inventés à partir du sommaire."""
+    lines = []
+    for line in text.split("\n"):
+        sentences = re.split(r"(?<=[.!?…])\s+", line)
+        lines.append(" ".join(s for s in sentences if not TEASER.search(s)))
+    return "\n".join(lines)
+
 def plain_text(text: str) -> str:
     """Sans accents ni majuscules."""
     return unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
@@ -520,7 +537,7 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
 
             # L'article complet, à défaut l'extrait du moteur de recherche
             article, published = articles.get(href, ("", ""))
-            page = (article or r.get('body', '')).strip()
+            page = drop_teasers((article or r.get('body', '')).strip())
             # Une page qui ne cite pas le sujet parle d'autre chose : le modèle lui attribuerait son contenu
             if not names_subject(f"{r.get('title', '')}\n{page}", names):
                 log.debug(f"Page hors sujet, écartée : {href}")
