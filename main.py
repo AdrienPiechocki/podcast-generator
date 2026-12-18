@@ -1509,6 +1509,7 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
     question, query, _ = part
     search = dict(default="", wiki_lang=wiki_lang, topic=topic)
     own_part = get_section_context(query, fallback=topic, question=question, **search)
+    part_origins = set(re.findall(r"(?m)^Source: (.+)$", own_part))
     part_data = merge_pages(own_part, *(rank_pages(library, f"{question} {query}")
                                         if not lean or len(split_pages(own_part)) < MIN_OWN_PAGES else []))
     system_prompt = system_date + L["prompts"]["system_data"].format(context=part_data)
@@ -1540,7 +1541,9 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
                 continue
             own_data = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
             # Deux questions que des synonymes distinguent (« étrangeté » et « altérité ») ramènent les mêmes pages
-            origins = set(re.findall(r"(?m)^Source: (.+)$", own_data))
+            # Quand la recherche de la sous-partie échoue, elle se rabat sur celle de la partie : mêmes pages pour
+            # toutes les sous-parties. Ces pages-là ne disent rien de cette question : on ne compte que les siennes
+            origins = set(re.findall(r"(?m)^Source: (.+)$", own_data)) - part_origins
             if any(len(origins & other) >= 2 and len(origins & other) / len(origins | other) >= SAME_PAGES_SHARE
                    for other in page_sets):
                 log.info(L["log_messages"]["subpart_same_pages"].format(section=sub))
