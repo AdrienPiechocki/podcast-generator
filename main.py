@@ -235,12 +235,12 @@ MAX_PARAGRAPH_CHARS = 600
 FILLER_WORDS = "comment pourquoi quels quelles quelle etaient etait sont avec dans pour cette leurs entre rapport concretement exemple chaque deux plus"
 NOISE_DOMAINS = ("pinterest", "reddit", "quora", "forum", "amazon", "ebay", "youtube")
 NO_WEB_DATA = "Pas de données web récentes disponibles."
-# Les moteurs bloquent par moments les requêtes automatiques : on insiste. Seul ce groupe de moteurs rend des pages
-# du sujet : « auto », « bing,google » et « yahoo » seul rendent d'autres villes, des forums, voire des sites
-# pour adultes (mesure sur « Daggerfall bugs », « La course à la Lune… ») ; brave, mojeek, startpage seuls
-# et duckduckgo ne répondent pas. Il répond environ une fois sur deux : d'où plusieurs essais
+# Les moteurs bloquent par moments les requêtes automatiques : on insiste, en alternant les moteurs. Sur le Pi
+# (3 requêtes, 2 essais), seuls le groupe yahoo/brave/mojeek/startpage, « auto », « yahoo » et « bing » rendent parfois
+# des pages du sujet ; les autres échouent, ou rendent 10 pages à côté (Los Angeles, forums, sites pour adultes)
+# que search_web écarte. Une fois sur trois, et moins quand l'adresse est limitée
 SEARCH_ATTEMPTS = 6
-SEARCH_BACKENDS = ["yahoo,brave,mojeek,startpage"]
+SEARCH_BACKENDS = ["yahoo,brave,mojeek,startpage", "auto", "bing", "yahoo"]
 SEARCH_RETRY_DELAY = 2  # secondes entre deux essais (le moteur ne répond qu'une fois sur deux ou trois)
 # Après autant de recherches échouées d'affilée, le moteur bloque : moins d'essais jusqu'à ce qu'il réponde
 SEARCH_BLOCKED_AFTER = 2
@@ -686,7 +686,8 @@ def title_is_grounded(title: str, L: dict) -> bool:
     """Le web confirme-t-il ce que le titre affirme ? Sans page trouvée, rien ne le confirme : il est écarté."""
     if "title_check" not in L["prompts"]:
         return True
-    context = get_web_context(title, default="")
+    # Les moteurs refusent parfois tout : Wikipédia confirme alors le titre, comme pour le sujet de l'épisode
+    context = get_web_context(title, default="", wiki_lang=L.get("locale", "en_US").split("_")[0])
     if not context:
         return False
     answer = call_llm(L["prompts"]["title_check"].format(title=title, context=context), temperature=0)
