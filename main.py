@@ -92,7 +92,10 @@ MAX_QUESTION_CHARS = 300
 OUTLINE_TRIES = 3
 # ---- Format long : chaque partie du plan est divisée en sous-parties ----
 FORMATS = {"short": "short", "court": "short", "long": "long"}
+# Parties du plan, puis sous-parties de chacune (5 par défaut, réglable avec --subparts)
+PARTS = 5
 SUBPARTS = 5
+MAX_SUBPARTS = 10
 SUBPART_MIN_WORDS = 250
 SUBPART_MAX_WORDS = 500
 SUBPART_ROUNDS = 3
@@ -1305,7 +1308,7 @@ def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = 
         # Le plan entier est redemandé : remplacer une partie seule casserait la progression
         avoid = L["prompts"]["plan_rejected"].format(rejected="\n".join(f"- {q}" for q in rejected)) if rejected else ""
         raw = call_llm(prompt + avoid, system_prompt, temperature=0.6, max_tokens=1200)
-        proposed = parse_outline(raw, topic)[:SUBPARTS]
+        proposed = parse_outline(raw, topic)[:PARTS]
         plan, seen = [], []
         for question, query, goal in proposed:
             if question not in verdicts:
@@ -1320,9 +1323,9 @@ def generate_long_outline(topic: str, L: dict, system_prompt: str, theme: str = 
         central = (extract_tag(raw, "Q") or "").strip()
         if len(plan) > len(best[1]):
             best = (central, plan)
-        if len(plan) == SUBPARTS:
+        if len(plan) == PARTS:
             break
-        log.warning(f"Plan incomplet : {len(plan)} parties sur {SUBPARTS} (essai {attempt}/{OUTLINE_TRIES})")
+        log.warning(f"Plan incomplet : {len(plan)} parties sur {PARTS} (essai {attempt}/{OUTLINE_TRIES})")
 
     if len(best[1]) >= 3:
         return best
@@ -1346,8 +1349,9 @@ def read_plan(path: str) -> list[tuple[str, str, str]]:
 
 
 def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_parts: list[str], taken: list[str],
-                  library: list[str], wiki_lang: str, system_date: str, L: dict) -> list[tuple[str, str, str]]:
-    """(question, notions, documentation) des sous-parties d'une partie, dans un ordre logique."""
+                  library: list[str], wiki_lang: str, system_date: str, L: dict,
+                  count: int = SUBPARTS) -> list[tuple[str, str, str]]:
+    """(question, notions, documentation) des `count` sous-parties d'une partie, dans un ordre logique."""
     question, query, _ = part
     search = dict(default="", wiki_lang=wiki_lang, topic=topic)
     part_data = merge_pages(get_section_context(query, fallback=topic, question=question, **search),
@@ -1358,12 +1362,12 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
     documented, seen = [], list(taken)
     for _ in range(SUBPART_ROUNDS):
         prompt = L["prompts"]["subpart_outline"].format(
-            topic=topic, part=question, goal=role["goal"], count=SUBPARTS,
+            topic=topic, part=question, goal=role["goal"], count=count,
             others="\n".join(f"- {q}" for q in other_parts),
             taken="\n".join(f"- {q}" for q in seen) or "-")
         raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=1200)
         for sub, sub_query, points in parse_outline(raw, topic):
-            if len(documented) == SUBPARTS:
+            if len(documented) == count:
                 break
             if same_question(sub, seen):
                 continue
@@ -1371,7 +1375,7 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
             own = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
             related = rank_pages(library, f"{sub} {sub_query}")[:RELATED_PAGES]
             documented.append((sub, points, merge_pages(own, *related, part_data)))
-        if len(documented) == SUBPARTS:
+        if len(documented) == count:
             break
     return documented
 
@@ -1452,8 +1456,9 @@ def log_duration(step: str, since: float, L: dict) -> float:
 
 
 def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None,
-                          parts: Optional[list[tuple[str, str, str]]] = None) -> str:
-    """Introduction, parties de SUBPARTS sous-parties reliées par des transitions, conclusion."""
+                          parts: Optional[list[tuple[str, str, str]]] = None, subparts: int = SUBPARTS) -> str:
+    """Introduction, parties de `subparts` sous-parties reliées par des transitions, conclusion."""
+    count = subparts   # `subparts` désigne plus bas les sous-parties d'une partie
     sources = [] if sources is None else sources
     msgs = L["log_messages"]
     started = time.monotonic()
@@ -1502,7 +1507,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     for i, (part, role) in enumerate(outline):
         log.info(msgs["planning_part"].format(i=i + 1, total=len(outline), section=part[0]))
         subparts = plan_subparts(topic, part, role, [q for q in questions if q != part[0]],
-                                 taken, library, wiki_lang, system_date, L)
+                                 taken, library, wiki_lang, system_date, L, count)
         if not subparts:
             log.warning(msgs["skipping_section"].format(section=part[0]))
             continue
@@ -1730,6 +1735,7 @@ def create_podcast(
     theme: Optional[str] = None,
     length: str = "short",
     parts: Optional[list[tuple[str, str, str]]] = None,
+    subparts: int = SUBPARTS,
 ):
     available = scan_languages()
 
@@ -1764,6 +1770,8 @@ def create_podcast(
         log.info(msgs["generating_content"])
         generate = generate_long_content if length == "long" else generate_full_content
         extra = {"parts": parts} if parts else {}
+        if length == "long":
+            extra["subparts"] = subparts
         content = clean_text(generate(topic, L, seed_topic or "", sources, **extra))
     except BaseException:
         unload_model()
@@ -1847,8 +1855,8 @@ def _pop_arg(args: list, flag: str) -> tuple[Optional[str], list]:
     return None, args
 
 
-HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [--format FORMAT] [--plan FILE] [--debug] [TITLE]
-       run.bat [--lang LANG] [--theme THEME] [--format FORMAT] [--plan FILE] [--debug] [TITLE]
+HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [--format FORMAT] [--subparts N] [--plan FILE] [--debug] [TITLE]
+       run.bat [--lang LANG] [--theme THEME] [--format FORMAT] [--subparts N] [--plan FILE] [--debug] [TITLE]
 
 Generate a podcast (script, audio and subtitles) on a given topic.
 
@@ -1865,6 +1873,7 @@ Options:
                  short (or court): about 10 minutes. long: at least three times
                  longer, wider research, each part split into 5 sub-parts; takes
                  much longer to generate. Default: short.
+  --subparts N   Sub-parts per part for the long format, 1 to 10. Default: 5.
   --plan FILE    Your own parts for the long format, one question per line
                  (optionally: question | search keywords | what it explains).
                  Needs --format long and a TITLE. A relative path is read from
@@ -1916,6 +1925,16 @@ if __name__ == "__main__":
         if length != "long" or not args:
             sys.exit("--plan demande --format long et un titre")
 
+    had_subparts = "--subparts" in args
+    subparts_arg, args = _pop_arg(args, "--subparts")
+    subparts = SUBPARTS
+    if had_subparts:
+        if not (subparts_arg or "").isdigit() or not 1 <= int(subparts_arg) <= MAX_SUBPARTS:
+            sys.exit(f"--subparts : nombre entier de 1 à {MAX_SUBPARTS} attendu")
+        if length != "long":
+            sys.exit("--subparts demande --format long")
+        subparts = int(subparts_arg)
+
     if lang_arg:
         lang_arg = lang_arg.lower()
 
@@ -1923,7 +1942,7 @@ if __name__ == "__main__":
         leftover = " ".join(args)
 
     try:
-        create_podcast(topic=(leftover if args else None), lang=lang_arg, theme=theme_arg, length=length, parts=parts)
+        create_podcast(topic=(leftover if args else None), lang=lang_arg, theme=theme_arg, length=length, parts=parts, subparts=subparts)
     except Exception:
         log.exception("Échec de la génération du podcast")
         sys.exit(1)
