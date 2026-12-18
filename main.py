@@ -430,16 +430,26 @@ def search_wikipedia(query: str, lang: str, seen: set) -> Optional[tuple[str, st
     return None
 
 failed_searches = 0  # d'affilée
+# Coupe-circuit : après autant d'échecs d'affilée, les moteurs refusent l'adresse (429, 403, délais dépassés). Insister
+# fait perdre des minutes et aggrave le blocage : on s'en passe un moment (cache et Wikipédia), puis on retente une fois
+SEARCH_BREAKER_AFTER = 3
+SEARCH_BREAKER_SECONDS = 600
+engines_paused_until = 0.0
 
 def search_web(query: str) -> list[dict]:
-    global failed_searches
+    global failed_searches, engines_paused_until
     # Un article en tête de requête (« La guerre froide », « Le mur de Berlin ») fait chercher le mot lui-même :
     # « La » rend Los Angeles, « Le » une page de grammaire
     query = re.sub(r"^(?:(?:l|d|de l)['’]|(?:le|la|les|un|une|des|du|de la)\s+)", "", query.strip(), flags=re.IGNORECASE) or query
     kept = cache_get("search", query)
     if kept:
         return kept
-    attempts = SEARCH_BLOCKED_ATTEMPTS if failed_searches >= SEARCH_BLOCKED_AFTER else SEARCH_ATTEMPTS
+    if time.time() < engines_paused_until:
+        log.debug(f"Moteurs en pause, recherche sautée : {query}")
+        return []
+    # Une pause finie : un seul essai pour savoir si les moteurs répondent de nouveau
+    attempts = (1 if failed_searches >= SEARCH_BREAKER_AFTER
+                else SEARCH_BLOCKED_ATTEMPTS if failed_searches >= SEARCH_BLOCKED_AFTER else SEARCH_ATTEMPTS)
     for attempt in range(1, attempts + 1):
         try:
             with suppress_all_output():
@@ -460,6 +470,10 @@ def search_web(query: str) -> list[dict]:
             else:
                 time.sleep(SEARCH_RETRY_DELAY)
     failed_searches += 1
+    if failed_searches >= SEARCH_BREAKER_AFTER:
+        engines_paused_until = time.time() + SEARCH_BREAKER_SECONDS
+        log.warning(f"Moteurs de recherche suspendus {SEARCH_BREAKER_SECONDS // 60} min après {failed_searches} échecs d'affilée : "
+                    "cache et Wikipédia seulement")
     return []
 
 def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA, max_sources: int = MAX_SOURCES, focus: str = "", wiki_lang: str = "", topic: str = "") -> str:
