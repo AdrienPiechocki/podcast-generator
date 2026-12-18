@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import edge_tts
 import voix_perso
 import re
@@ -9,6 +10,7 @@ import random
 import logging
 import sys
 import time
+import threading
 import math
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
@@ -243,14 +245,69 @@ SEARCH_RETRY_DELAY = 1  # secondes, doublées à chaque nouvel essai
 SEARCH_BLOCKED_AFTER = 2
 SEARCH_BLOCKED_ATTEMPTS = 2
 
+# Cache des recherches, des pages et de Wikipédia : un même sujet relancé réutilise ses sources (--no-cache l'ignore)
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
+CACHE_DAYS = 7
+use_cache = True
+cache_hits = Counter()
+
+def cache_file(kind: str, key: str) -> str:
+    return os.path.join(CACHE_DIR, f"{kind}-{hashlib.sha1(key.encode()).hexdigest()}.json")
+
+def cache_get(kind: str, key: str):
+    """La valeur gardée, ou None si elle manque, a plus de CACHE_DAYS jours ou est illisible."""
+    if not use_cache:
+        return None
+    path = cache_file(kind, key)
+    try:
+        with open(path, encoding="utf-8") as f:
+            entry = json.load(f)
+        if time.time() - entry["time"] > CACHE_DAYS * 86400:
+            os.remove(path)
+            return None
+        cache_hits[kind] += 1
+        return entry["value"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+def cache_put(kind: str, key: str, value) -> None:
+    """Garde une réussite. Un échec n'est jamais gardé : il serait rejoué à chaque épisode. Écriture sûre
+    même si deux téléchargements écrivent ensemble (fichier temporaire puis remplacement)."""
+    if not use_cache or not value:
+        return
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        tmp = cache_file(kind, key) + f".{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"time": time.time(), "value": value}, f, ensure_ascii=False)
+        os.replace(tmp, cache_file(kind, key))
+    except OSError as e:
+        log.debug(f"Cache illisible ou inscriptible ({e})")
+
+def prune_cache() -> None:
+    """Retire ce qui a dépassé sa durée de vie : le dossier ne grossit pas indéfiniment."""
+    try:
+        for name in os.listdir(CACHE_DIR):
+            path = os.path.join(CACHE_DIR, name)
+            if time.time() - os.path.getmtime(path) > CACHE_DAYS * 86400:
+                os.remove(path)
+    except OSError:
+        pass
+
+
 def fetch_article(url: str) -> tuple[str, str]:
     """Texte principal d'une page et sa date de publication, ou chaînes vides si elles manquent."""
+    kept = cache_get("page", url)
+    if kept:
+        return kept[0], kept[1]
     try:
         html = trafilatura.fetch_url(url)
         # Le Markdown garde les niveaux d'intertitres
         text = (trafilatura.extract(html, output_format="markdown") or "") if html else ""
         date = trafilatura.extract_metadata(html).date if text else None
-        return re.sub(r'(?m)^\\?\[modifier.*\n?|\*\*|</?su[bp]>', '', text), date or ""
+        text = re.sub(r'(?m)^\\?\[modifier.*\n?|\*\*|</?su[bp]>', '', text)
+        cache_put("page", url, [text, date or ""] if text else None)
+        return text, date or ""
     except Exception as e:
         log.debug(f"Lecture impossible de {url} : {e}")
         return "", ""
@@ -328,10 +385,15 @@ def relevant_excerpt(text: str, focus: str, limit: int = MAX_SOURCE_CHARS) -> st
 # Une même page sert à plusieurs parties : on ne la redemande pas
 @lru_cache(maxsize=128)
 def wiki_get(url: str) -> str:
+    kept = cache_get("wiki", url)
+    if kept:
+        return kept
     for attempt in range(1, SEARCH_ATTEMPTS + 1):
         try:
             with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=10) as response:
-                return response.read().decode()
+                body = response.read().decode()
+                cache_put("wiki", url, body)
+                return body
         except HTTPError as e:
             if e.code != 429 or attempt == SEARCH_ATTEMPTS:
                 raise
@@ -369,6 +431,9 @@ failed_searches = 0  # d'affilée
 
 def search_web(query: str) -> list[dict]:
     global failed_searches
+    kept = cache_get("search", query)
+    if kept:
+        return kept
     attempts = SEARCH_BLOCKED_ATTEMPTS if failed_searches >= SEARCH_BLOCKED_AFTER else SEARCH_ATTEMPTS
     for attempt in range(1, attempts + 1):
         try:
@@ -376,6 +441,7 @@ def search_web(query: str) -> list[dict]:
                 with DDGS() as ddgs:
                     results = list(ddgs.text(query, max_results=10, backend=SEARCH_BACKENDS[(attempt - 1) % len(SEARCH_BACKENDS)]))
             failed_searches = 0
+            cache_put("search", query, results)
             return results
         except Exception as e:
             if attempt == attempts:
@@ -1899,6 +1965,8 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     if not plan:
         raise GenerationError("Aucune sous-partie documentée : génération arrêtée")
     started = log_duration("time_plan", started, L)
+    if cache_hits:
+        log.info(msgs["cache_used"].format(count=sum(cache_hits.values())))
 
     written: list[str] = []
     summaries: list[dict] = []
@@ -2247,8 +2315,8 @@ def _pop_arg(args: list, flag: str) -> tuple[Optional[str], list]:
     return None, args
 
 
-HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [--format FORMAT] [--subparts N] [--plan FILE] [--debug] [TITLE]
-       run.bat [--lang LANG] [--theme THEME] [--format FORMAT] [--subparts N] [--plan FILE] [--debug] [TITLE]
+HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [--format FORMAT] [--subparts N] [--plan FILE] [--no-cache] [--debug] [TITLE]
+       run.bat [--lang LANG] [--theme THEME] [--format FORMAT] [--subparts N] [--plan FILE] [--no-cache] [--debug] [TITLE]
 
 Generate a podcast (script, audio and subtitles) on a given topic.
 
@@ -2270,6 +2338,8 @@ Options:
                  (optionally: question | search keywords | what it explains).
                  Needs --format long and a TITLE. A relative path is read from
                  the project folder.
+  --no-cache     Ignore the cache of searches and pages (kept 7 days in
+                 the cache folder) and download everything again.
   --debug        Also show the [DEBUG] log lines.
   -h, --help     Show this help and exit.
 
@@ -2292,6 +2362,11 @@ if __name__ == "__main__":
     if "--debug" in args:
         args.remove("--debug")
         log.setLevel(logging.DEBUG)
+
+    if "--no-cache" in args:
+        args.remove("--no-cache")
+        use_cache = False
+    prune_cache()
 
     lang_arg,  args = _pop_arg(args, "--lang")
 

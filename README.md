@@ -103,8 +103,13 @@ run.bat --lang en "Containerization in critical environments"
 | `--format` | `short` (or `court`): about 10 minutes of audio. `long`: at least three times longer, see below | `short` |
 | `--subparts` | Sub-parts per part for the long format, 1 to 10 | `3` |
 | `--plan` | File with your own parts for the long format, see below | Built by the model |
+| `--no-cache` | Ignore the cache of searches and pages and download everything again | Off (cache on) |
 | `--debug` | Also show the `[DEBUG]` log lines | Off |
 | `-h`, `--help` | Show the help and exit | |
+
+### Cache
+
+Search results, downloaded pages and Wikipedia answers are kept for 7 days in the `cache/` folder (ignored by git, expired files are removed at start). Regenerating a podcast on the same subject reuses them instead of searching again; only successes are kept, never a failed search. `--no-cache` ignores it for one run, and deleting the folder empties it.
 
 ### Long format
 

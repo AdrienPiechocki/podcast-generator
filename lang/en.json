@@ -267,6 +267,7 @@
   "log_messages": {
     "subpart_strays": "↩️ Sub-part dropped, it strays from its part: {section}",
     "subpart_same_asked": "↩️ Sub-part dropped, it asks again what another already asks: {section}",
+    "cache_used": "💾 {count} searches or pages reused from the cache",
     "definitions_added": "📖 {count} definitions added",
     "part_researched": "📚 {pages} pages found for the part",
     "subpart_dropped": "↩️ Sub-part dropped, treated in another part of the whole: {section}",
