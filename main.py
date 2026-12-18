@@ -92,9 +92,9 @@ MAX_QUESTION_CHARS = 300
 OUTLINE_TRIES = 3
 # ---- Format long : chaque partie du plan est divisée en sous-parties ----
 FORMATS = {"short": "short", "court": "short", "long": "long"}
-# Parties du plan, puis sous-parties de chacune (5 par défaut, réglable avec --subparts)
+# Parties du plan, puis sous-parties de chacune (4 par défaut, réglable avec --subparts)
 PARTS = 5
-SUBPARTS = 5
+SUBPARTS = 4
 MAX_SUBPARTS = 10
 SUBPART_MIN_WORDS = 250
 SUBPART_MAX_WORDS = 500
@@ -1871,9 +1871,9 @@ Options:
                  Default: random theme from the list.
   --format FORMAT
                  short (or court): about 10 minutes. long: at least three times
-                 longer, wider research, each part split into 5 sub-parts; takes
+                 longer, wider research, each part split into 4 sub-parts; takes
                  much longer to generate. Default: short.
-  --subparts N   Sub-parts per part for the long format, 1 to 10. Default: 5.
+  --subparts N   Sub-parts per part for the long format, 1 to 10. Default: 4.
   --plan FILE    Your own parts for the long format, one question per line
                  (optionally: question | search keywords | what it explains).
                  Needs --format long and a TITLE. A relative path is read from
