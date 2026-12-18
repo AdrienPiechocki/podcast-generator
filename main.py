@@ -873,9 +873,11 @@ def generate_section(topic: str, section: str, goal: str, previous_texts: list[s
 
 
 def generate_intro(topic: str, outline: list[str], body: list[str], L: dict, system_prompt: str, label: str = "intro_generation") -> str:
-    outline_str = ", ".join(outline)
+    # En liste numérotée avec son nombre : sinon le modèle annonce « quatre étapes » et en oublie une sur cinq
+    outline_str = "\n".join(f"{i}. {q}" for i, q in enumerate(outline, 1)) if label.startswith("long") else ", ".join(outline)
     prompt = L["prompts"][label].format(
         topic=topic,
+        count=len(outline),
         outline_str=outline_str,
         script="\n\n".join(body),
         style=L["target_style"]
@@ -1150,6 +1152,11 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
             # La retirer ne doit ni vider un paragraphe ni laisser un renvoi sans personne
             if not doubt["alone"] and not (back_reference and re.match(back_reference, doubt["following"])):
                 new = ""
+        # Tous les chiffres de la phrase sont dans les sources : le contrôle a lu la mauvaise ligne ou colonne d'un
+        # tableau (l'agilité de l'Acrobate, 65, remplacée par son endurance, 47). La phrase reste telle quelle
+        elif rewritten and numbers(sentence) and not numbers(sentence) - known and numbers(rewritten) != numbers(sentence):
+            log.debug(f"Fausse alerte (chiffres attestés changés) : {sentence}")
+            continue
         # Une réécriture qui apporte un chiffre inconnu ou qui s'étale invente à son tour
         elif (rewritten and rewritten != sentence and not numbers(rewritten) - numbers(sentence) - known
                 and len(rewritten) <= 1.5 * len(sentence) + 50):
