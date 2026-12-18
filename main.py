@@ -336,7 +336,8 @@ def wiki_get(url: str) -> str:
 
 def wiki_api(lang: str, **params) -> dict:
     url = f"https://{lang}.wikipedia.org/w/api.php?" + urlencode({**params, "format": "json", "formatversion": 2})
-    return json.loads(wiki_get(url))["query"]
+    # Une réponse d'erreur ou sans résultat n'a pas de clé « query » : c'est une réponse vide, pas une panne
+    return json.loads(wiki_get(url)).get("query", {})
 
 def search_wikipedia(query: str, lang: str, seen: set) -> Optional[tuple[str, str, str]]:
     """(titre, adresse, texte) du meilleur article pas encore retenu, ou None."""
@@ -345,13 +346,13 @@ def search_wikipedia(query: str, lang: str, seen: set) -> Optional[tuple[str, st
     try:
         # La recherche exige tous les mots : on en retire jusqu'à trouver
         for count in dict.fromkeys(min(n, len(words)) for n in (len(words), 4, 3, 2)):
-            hits = wiki_api(lang, action="query", list="search", srsearch=" ".join(words[:count]), srlimit=3)["search"]
+            hits = wiki_api(lang, action="query", list="search", srsearch=" ".join(words[:count]), srlimit=3).get("search", [])
             for hit in hits:
                 href = f"https://{lang}.wikipedia.org/wiki/{quote(hit['title'].replace(' ', '_'))}"
                 if unquote(href) in seen:
                     continue
                 page = wiki_api(lang, action="query", prop="extracts", explaintext=1,
-                                exsectionformat="wiki", titles=hit["title"])["pages"][0]
+                                exsectionformat="wiki", titles=hit["title"]).get("pages", [{}])[0]
                 # « == Titre == » devient un intertitre Markdown
                 text = re.sub(r'(?m)^(=+) *(.*?) *=+$', lambda m: "#" * len(m[1]) + " " + m[2], page.get("extract", ""))
                 return hit["title"], href, text
@@ -1502,7 +1503,8 @@ def read_plan(path: str) -> list[tuple[str, str, str]]:
 
 def source_of(page: str) -> str:
     found = re.search(r"(?m)^Source: (.+)$", page)
-    return found.group(1) if found else page
+    # Une même adresse s'écrit avec « %3A » ou « : » selon la source : on compare sans ces codes
+    return unquote(found.group(1)) if found else page
 
 
 def research_part(topic: str, part: tuple[str, str, str], role: dict, library: list[str], wiki_lang: str, L: dict) -> list[str]:
@@ -1518,10 +1520,28 @@ def research_part(topic: str, part: tuple[str, str, str], role: dict, library: l
         raw = call_llm(L["prompts"]["part_searches"].format(topic=topic, part=question, goal=role["goal"], keywords=query,
                                                             count=PART_SEARCHES), temperature=0.2, max_tokens=300)
         queries = [q.strip() for q in extract_tag_list(raw, "R") if len(q.split()) >= 2][:PART_SEARCHES]
-    pages = split_pages(get_section_context(query, fallback=topic, question=question, **search))
+    # Les articles Wikipédia du sujet de la partie d'abord : l'API répond quand les moteurs de recherche ne
+    # rendent rien, et l'article d'un jeu décrit son déroulement et sa réception
+    pages, seen_articles = [], set()
+    for lang in dict.fromkeys(lang for lang in (wiki_lang, "en") if lang):
+        article = search_wikipedia(query, lang, seen_articles)
+        if article and names_subject(f"{article[0]}\n{article[2]}", proper_nouns(topic)):
+            title, href, text = article
+            seen_articles.add(unquote(href))
+            excerpt = relevant_excerpt(text.strip(), f"{question} {role['goal']}")
+            if len(excerpt) >= 80:
+                pages.append(f"Titre: {title}\nSource: {href}\n{excerpt}\n")
+    # Repli sur le sujet de la partie, pas sur le titre de l'épisode : « Rétrospective de la saga » ne rend rien
+    anchor = " ".join(query.split()[:3])
+    pages += split_pages(get_section_context(query, fallback=anchor, question=question, **search))
     for item in queries:
-        pages += split_pages(get_web_context(item, default="", max_sources=MAX_SOURCES, focus=f"{question} {item}",
-                                             wiki_lang=wiki_lang, topic=topic))
+        words = item.split()
+        found = get_web_context(item, default="", max_sources=MAX_SOURCES, focus=f"{question} {item}", topic=topic)
+        # Une recherche trop longue ne rend rien : on garde le nom du jeu et les premiers mots
+        if found == "" and len(words) > 3:
+            found = get_web_context(" ".join(words[:3]), default="", max_sources=MAX_SOURCES,
+                                    focus=f"{question} {item}", topic=topic)
+        pages += split_pages(found)
     # Une page ne compte qu'une fois, même trouvée par plusieurs recherches
     unique: dict[str, str] = {}
     for page in pages:
