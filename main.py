@@ -1408,13 +1408,14 @@ def subpart_serves_part(sub: str, part: str, goal: str, topic: str, L: dict) -> 
     return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
 
 
-def same_asked(question: str, accepted: list[str], L: dict) -> bool:
+def same_asked(question: str, accepted: list[str], goal: str, L: dict) -> bool:
     """La question redemande-t-elle ce qu'une sous-partie déjà retenue demande ? Des synonymes (« étrangeté »,
-    « altérité ») échappent à la comparaison des mots. Seul un « oui » l'écarte."""
+    « altérité ») échappent à la comparaison des mots. Seul un « oui » l'écarte ; deux questions qui
+    couvrent des éléments différents de l'objectif de la partie sont différentes, même sur un même thème."""
     if not accepted or "same_asked" not in L["prompts"]:
         return False
     listed = "\n".join(f"- {q}" for q in accepted)
-    answer = call_llm(L["prompts"]["same_asked"].format(question=question, accepted=listed), temperature=0, max_tokens=200)
+    answer = call_llm(L["prompts"]["same_asked"].format(question=question, accepted=listed, goal=goal), temperature=0, max_tokens=200)
     log.debug(f"Même question ? {question} → {answer}")
     return bool(re.search(r"\[(OUI|YES)\]", answer, re.IGNORECASE))
 
@@ -1589,7 +1590,7 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
             if check_strays and not subpart_serves_part(sub, question, role["goal"], topic, L):
                 log.info(L["log_messages"]["subpart_strays"].format(section=sub))
                 continue
-            if same_asked(sub, [d[0] for d in documented], L):
+            if same_asked(sub, [d[0] for d in documented], role["goal"], L):
                 log.info(L["log_messages"]["subpart_same_asked"].format(section=sub))
                 continue
             # Les pages de la partie qui répondent le mieux ; une recherche propre seulement si presque aucune ne
