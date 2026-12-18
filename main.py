@@ -876,16 +876,41 @@ def numbers(text: str) -> set[str]:
     # Trois chiffres après un séparateur : des milliers ; sinon, des décimales
     return {re.sub(r"[\s.,](?=\d{3}(?!\d))", "", n).replace(",", ".") for n in NUMBER.findall(text)}
 
-def drop_unsupported_figures(intro: str, body: list[str]) -> str:
-    """Retire les phrases de l'intro qui citent un nombre absent des parties."""
+def drop_unsupported_figures(intro: str, body: list[str], L: Optional[dict] = None) -> str:
+    """Les phrases de l'intro qui citent un nombre absent des parties sont récrites sans ce nombre
+    (une phrase qui présente le sujet ne doit pas disparaître pour une date), ou retirées si elles
+    n'ont plus de sens sans lui."""
     known = numbers("\n".join(body))
     kept = []
     for sentence in SENTENCE_END.split(intro):
-        if numbers(sentence) - known:
-            log.info(f"Chiffre absent des parties, phrase retirée : {sentence}")
+        unknown = numbers(sentence) - known
+        if not unknown:
+            kept.append(sentence)
             continue
-        kept.append(sentence)
+        rewritten = strip_figures(sentence, unknown, known, L) if L else ""
+        if rewritten:
+            log.info(f"Chiffre absent des parties, phrase récrite : {sentence} → {rewritten}")
+            kept.append(rewritten)
+        else:
+            log.info(f"Chiffre absent des parties, phrase retirée : {sentence}")
     return " ".join(kept)
+
+
+def strip_figures(sentence: str, unknown: set[str], known: set[str], L: dict) -> str:
+    """La phrase sans ses nombres inconnus, ou une chaîne vide si le modèle n'y arrive pas."""
+    if "figure_strip" not in L["prompts"]:
+        return ""
+    try:
+        answer = call_llm(L["prompts"]["figure_strip"].format(sentence=sentence, figures=", ".join(sorted(unknown))),
+                          temperature=0, max_tokens=300)
+    except GenerationError:
+        return ""
+    new = clean_text(extract_tag(answer, "T") or "").strip()
+    # Pas de nombre nouveau, rien d'ajouté : la phrase doit seulement être plus courte
+    if (not new or numbers(new) - known or len(new) >= len(sentence)
+            or re.search(r"\[(SUPPRIMER|DELETE)\]", answer, re.IGNORECASE)):
+        return ""
+    return new
 
 
 def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, system_prompt: str, label: str = "conclusion_generation") -> str:
@@ -1187,7 +1212,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     # L'intro vient après les parties, pour annoncer leur contenu avec les mêmes chiffres
     log.info(msgs["generating_intro"])
     intro = generate_intro(topic, questions, sections, L, system_prompt)
-    intro = drop_unsupported_figures(intro, sections)
+    intro = drop_unsupported_figures(intro, sections, L)
 
     log.info(msgs["generating_conclusion"])
     conclusion = generate_conclusion(topic, processed_sections, L, system_prompt)
@@ -1444,7 +1469,7 @@ def generate_transition(previous: str, question: str, part: str, L: dict) -> str
     prompt = L["prompts"]["part_transition" if part else "subpart_transition"].format(
         previous=previous.split("\n\n")[-1], question=question, part=part)
     raw = call_llm(prompt, temperature=0.5, max_tokens=300)
-    return drop_unsupported_figures(clean_text(extract_tag(raw, "T") or ""), [previous, question, part])
+    return drop_unsupported_figures(clean_text(extract_tag(raw, "T") or ""), [previous, question, part], L)
 
 
 def log_duration(step: str, since: float, L: dict) -> float:
@@ -1568,7 +1593,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     plan_questions = [question for question, _, _ in plan]
     subject = f"{topic}\n{central}" if central else topic
     intro = generate_intro(subject, plan_questions, ideas, L, system_prompt, "long_intro_generation")
-    intro = drop_unsupported_figures(intro, written)
+    intro = drop_unsupported_figures(intro, written, L)
 
     log.info(msgs["generating_conclusion"])
     conclusion = generate_conclusion(subject, summaries, L, system_prompt, "long_conclusion_generation")
