@@ -221,8 +221,10 @@ NOISE_DOMAINS = ("pinterest", "reddit", "quora", "forum", "amazon", "ebay", "you
 NO_WEB_DATA = "Pas de données web récentes disponibles."
 # Les moteurs bloquent par moments les requêtes automatiques : on insiste un peu
 SEARCH_ATTEMPTS = 3
-# Un nouvel essai change de moteur : DuckDuckGo seul expire parfois pendant que Bing et Google répondent en 1 s
-SEARCH_BACKENDS = ["auto", "bing", "google"]
+# Un nouvel essai change de moteurs. Noms de ddgs : « bing » et « google » n'en sont pas (ce sont des
+# fournisseurs) et retombent sur « auto ». Le moteur « duckduckgo » expire parfois, d'où d'abord les autres
+# (1 s, mais ils ne trouvent rien une fois sur quatre), puis « auto » (fiable, plus lent)
+SEARCH_BACKENDS = ["yahoo,brave,mojeek,startpage", "auto", "yahoo,brave,mojeek,startpage"]
 SEARCH_RETRY_DELAY = 2  # secondes, doublées à chaque nouvel essai
 # Après autant de recherches échouées d'affilée, le moteur bloque : un seul essai jusqu'à ce qu'il réponde
 SEARCH_BLOCKED_AFTER = 2
