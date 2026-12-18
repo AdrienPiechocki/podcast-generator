@@ -952,6 +952,8 @@ FIGURE_PASSAGES = 4
 FIX_PASSAGES = 12
 # Au-delà de cette part de mots nouveaux, la « correction » parle d'autre chose que la phrase
 MAX_NEW_WORDS = 0.5
+# Une correction ajoute quelques mots (un nom, un verbe) ; au-delà elle recopie autre chose que la source dit
+MAX_NEW_STEMS = 5
 # Une partie sans documentation reçoit d'autres questions avant d'être abandonnée
 REPLACEMENT_TRIES = 2
 # Faits que la documentation doit apporter à une question : compter est plus stable qu'un oui ou non
@@ -1094,7 +1096,8 @@ def check_figures(content: str, sources: list[str], L: dict, label: str = "figur
 def changes_subject(sentence: str, rewritten: str) -> bool:
     """La réécriture remplace la phrase au lieu de la corriger : elle tomberait au milieu d'un autre propos."""
     stems = sentence_stems(rewritten)
-    return bool(stems) and len(stems - sentence_stems(sentence)) / len(stems) > MAX_NEW_WORDS
+    new = stems - sentence_stems(sentence)
+    return bool(stems) and (len(new) / len(stems) > MAX_NEW_WORDS or len(new) > MAX_NEW_STEMS)
 
 
 def talks_about_sources(sentence: str, rewritten: str, L: dict) -> bool:
@@ -1124,7 +1127,8 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
     """Corrige ou retire les phrases signalées. Retourne le texte et, pour chacune,
     (phrase d'origine, reproche, nouvelle phrase : vide si retirée, None si laissée telle quelle)."""
     known = numbers("\n".join(sources))
-    back_reference = L.get("back_reference", "")
+    # Un renvoi au milieu de la phrase suivante (« Bethesda met cet outil… ») compte aussi : sans antécédent il est incompréhensible
+    back_reference = dedup_reference(L)
     changes = []
     for doubt in doubts:
         sentence, reason, new = doubt["sentence"], doubt["reason"], None
@@ -1645,7 +1649,9 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     log.info(msgs["researching_related"])
     scope = topic_scope(topic, wiki_lang)
     divisions, own = topic_divisions(topic, scope, L) if scope != "-" else ([], 0)
-    library = research_related(topic, web_data, wiki_lang, L, divisions, own)
+    # Le plan de l'utilisateur dit ce que chaque partie traite : les sujets voisins du titre (un moteur de jeu,
+    # un éditeur) l'emmèneraient ailleurs, et chaque partie cherche déjà ses propres pages
+    library = [] if parts else research_related(topic, web_data, wiki_lang, L, divisions, own)
     recorded: set[str] = set()
 
     def record(title: str, pages: list[str]) -> None:
