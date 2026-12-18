@@ -856,7 +856,7 @@ def generate_section(topic: str, section: str, goal: str, previous_texts: list[s
         scope = "\n".join(filter(None, [scope, L["prompts"]["no_definitions"]]))
 
     base_prompt_kwargs = dict(
-        terms=L["prompts"]["terms_rule"] if define else "",
+        terms=L["prompts"]["terms_rule"] if define else L["prompts"]["terms_rule_none"],
         topic=topic,
         section=section,
         goal=goal,
@@ -888,6 +888,11 @@ def generate_section(topic: str, section: str, goal: str, previous_texts: list[s
     return content
 
 
+def long_style(label: str, L: dict) -> str:
+    """Le format long ne définit rien dans ses textes : add_definitions le fait une fois, sur le texte entier."""
+    return L["target_style_no_terms"] if label.startswith("long") and "target_style_no_terms" in L else L["target_style"]
+
+
 def generate_intro(topic: str, outline: list[str], body: list[str], L: dict, system_prompt: str, label: str = "intro_generation") -> str:
     # En liste numérotée avec son nombre : sinon le modèle annonce « quatre étapes » et en oublie une sur cinq
     outline_str = "\n".join(f"{i}. {q}" for i, q in enumerate(outline, 1)) if label.startswith("long") else ", ".join(outline)
@@ -896,7 +901,7 @@ def generate_intro(topic: str, outline: list[str], body: list[str], L: dict, sys
         count=len(outline),
         outline_str=outline_str,
         script="\n\n".join(body),
-        style=L["target_style"]
+        style=long_style(label, L)
     )
 
     raw = call_llm(prompt, system_prompt, temperature=0.8)
@@ -957,7 +962,7 @@ def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, sys
     prompt = L["prompts"][label].format(
         topic=topic,
         key_points=key_points,
-        style=L["target_style"]
+        style=long_style(label, L)
     )
 
     raw = call_llm(prompt, system_prompt, temperature=0.3)
@@ -1145,6 +1150,17 @@ def loses_attested_name(sentence: str, rewritten: str, sources: list[str]) -> bo
     return False
 
 
+def swaps_attested_name(sentence: str, rewritten: str, sources: list[str]) -> bool:
+    """La réécriture remplace un nom propre attesté dans les sources par un autre (« Cyrodiil » devenu
+    « Hammerfell ») : le contrôle a lu les passages d'une autre œuvre."""
+    def names(text: str) -> set[str]:
+        # Le premier mot d'une phrase prend une majuscule sans être un nom
+        return set(re.findall(r"(?<![.!?]\s)(?<!^)\b[A-ZÀ-ÖØ-Þ][\wÀ-ÿ'’-]{3,}", text))
+    text = plain_text("\n".join(sources))
+    removed = {n for n in names(sentence) - names(rewritten) if re.search(rf"\b{re.escape(plain_text(n))}\b", text)}
+    return bool(removed) and bool(names(rewritten) - names(sentence))
+
+
 def repeats_neighbour(rewritten: str, doubt: dict) -> bool:
     """La « correction » redit la phrase d'avant ou d'après : le contrôle a remplacé le fait faux par celui
     d'à côté, et l'auditeur l'entendrait deux fois de suite."""
@@ -1155,6 +1171,15 @@ def repeats_neighbour(rewritten: str, doubt: dict) -> bool:
         if len(stems) >= MIN_SENTENCE_STEMS and other and len(stems & other) / len(stems) >= NEIGHBOUR_SHARE:
             return True
     return False
+
+
+def already_explained(content: str, mention: re.Match) -> bool:
+    """Le texte explique déjà le terme à cet endroit : apposition (« la génération procédurale, une technique qui… »),
+    « est un… », ou une phrase suivante qui commence par « C'est… »."""
+    after = content[mention.end():mention.end() + 220]
+    return bool(re.match(r"[^.!?]{0,8}(?:,|\()\s*(?:une?|des|les|ces|cette|ce|l[ae]|l')\s", after, re.IGNORECASE)
+                or re.match(r"\s+(?:est|sont|désigne|signifie)\s+(?:une?|des|les|l[ae]|l')", after, re.IGNORECASE)
+                or re.search(r"[.!?]\s+(?:C'est|Ce sont|Il s'agit|Cela désigne)\b", after[:220]))
 
 
 def add_definitions(content: str, L: dict) -> tuple[str, int]:
@@ -1176,8 +1201,11 @@ def add_definitions(content: str, L: dict) -> tuple[str, int]:
         # Un nom propre (« Radiant AI ») ou un système de l'épisode ne se définit pas de mémoire ; les sigles (HUD) oui
         if term[0].isupper() and not term.isupper():
             continue
+        # La définition nomme le terme : sans cela (« C'est… »), elle tombe à côté de lui
+        if term.lower()[:max(4, len(term) - 3)] not in definition.lower():
+            continue
         found = re.search(rf"(?<!\w){re.escape(term)}(?!\w)", content, re.IGNORECASE)
-        if not found:
+        if not found or already_explained(content, found):
             continue
         end = re.compile(r"[.!?…](?=\s|$)").search(content, found.end())
         position = end.end() if end else len(content)
@@ -1207,7 +1235,8 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
         rewritten = clean_text(extract_tag(answer, "C") or "").strip()
         off_subject = bool(rewritten) and (changes_subject(sentence, rewritten) or talks_about_sources(sentence, rewritten, L)
                                            or repeats_neighbour(rewritten, doubt))
-        if rewritten and not off_subject and loses_attested_name(sentence, rewritten, sources):
+        if rewritten and not off_subject and (loses_attested_name(sentence, rewritten, sources)
+                                              or swaps_attested_name(sentence, rewritten, sources)):
             # Le contrôle a comparé la phrase à des passages sans rapport : son nom est pourtant dans les sources
             log.debug(f"Fausse alerte (nom attesté retiré) : {sentence}")
             continue
@@ -1228,10 +1257,9 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
             log.debug(f"Fausse alerte : {sentence}")
             continue
         # Une comparaison que ni la correction ni les sources ne tiennent (« l'équivalent de la France ») est
-        # souvent fausse : mieux vaut la retirer que la laisser à vérifier. Même garde que plus haut
+        # souvent fausse : mieux vaut la retirer que la laisser à vérifier. Seule une phrase seule dans son paragraphe reste
         comparison = L.get("comparison")
-        if (new is None and comparison and re.search(comparison, sentence, re.IGNORECASE) and not doubt["alone"]
-                and not (back_reference and re.match(back_reference, doubt["following"]))):
+        if new is None and comparison and re.search(comparison, sentence, re.IGNORECASE) and not doubt["alone"]:
             new = ""
         if new is not None:
             pattern = re.escape(sentence) + ("" if new else r"[ \t]*")
@@ -1927,11 +1955,12 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     ideas = [f"« {question} »\n" + "\n".join(texts) for question, texts in part_ideas]
     plan_questions = [question for question, _, _ in plan]
     subject = f"{topic}\n{central}" if central else topic
-    intro = generate_intro(subject, plan_questions, ideas, L, system_prompt, "long_intro_generation")
+    # Sans la documentation : elle fournit à l'introduction et à la conclusion des faits que l'épisode n'a pas dits
+    intro = generate_intro(subject, plan_questions, ideas, L, system_date, "long_intro_generation")
     intro = drop_unsupported_figures(intro, written, L)
 
     log.info(msgs["generating_conclusion"])
-    conclusion = generate_conclusion(subject, summaries, L, system_prompt, "long_conclusion_generation")
+    conclusion = generate_conclusion(subject, summaries, L, system_date, "long_conclusion_generation")
     conclusion = drop_repeats_keeping_some(conclusion, [intro, *written], dedup_reference(L))
 
     log_duration("time_writing", started, L)
