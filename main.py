@@ -235,15 +235,16 @@ MAX_PARAGRAPH_CHARS = 600
 FILLER_WORDS = "comment pourquoi quels quelles quelle etaient etait sont avec dans pour cette leurs entre rapport concretement exemple chaque deux plus"
 NOISE_DOMAINS = ("pinterest", "reddit", "quora", "forum", "amazon", "ebay", "youtube")
 NO_WEB_DATA = "Pas de données web récentes disponibles."
-# Les moteurs bloquent par moments les requêtes automatiques : on insiste, chaque essai sur d'autres moteurs.
-# Mesure sur des requêtes qui avaient échoué : « auto » répond 2 fois sur 3, « bing,google » et le groupe
-# yahoo/brave/mojeek/startpage une fois sur deux ; brave, mojeek et startpage seuls jamais, duckduckgo expire
-SEARCH_ATTEMPTS = 4
-SEARCH_BACKENDS = ["auto", "yahoo,brave,mojeek,startpage", "bing,google", "auto"]
-SEARCH_RETRY_DELAY = 1  # secondes, doublées à chaque nouvel essai
+# Les moteurs bloquent par moments les requêtes automatiques : on insiste. Seul ce groupe de moteurs rend des pages
+# du sujet : « auto », « bing,google » et « yahoo » seul rendent d'autres villes, des forums, voire des sites
+# pour adultes (mesure sur « Daggerfall bugs », « La course à la Lune… ») ; brave, mojeek, startpage seuls
+# et duckduckgo ne répondent pas. Il répond environ une fois sur deux : d'où plusieurs essais
+SEARCH_ATTEMPTS = 6
+SEARCH_BACKENDS = ["yahoo,brave,mojeek,startpage"]
+SEARCH_RETRY_DELAY = 2  # secondes entre deux essais (le moteur ne répond qu'une fois sur deux ou trois)
 # Après autant de recherches échouées d'affilée, le moteur bloque : moins d'essais jusqu'à ce qu'il réponde
 SEARCH_BLOCKED_AFTER = 2
-SEARCH_BLOCKED_ATTEMPTS = 2
+SEARCH_BLOCKED_ATTEMPTS = 3
 
 # Cache des recherches, des pages et de Wikipédia : un même sujet relancé réutilise ses sources (--no-cache l'ignore)
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
@@ -399,7 +400,7 @@ def wiki_get(url: str) -> str:
                 raise
             # Trop de requêtes : le serveur dit parfois combien attendre
             wait = e.headers.get("Retry-After", "")
-            time.sleep(min(int(wait), 30) if wait.isdigit() else SEARCH_RETRY_DELAY * 2 ** (attempt - 1))
+            time.sleep(min(int(wait), 30) if wait.isdigit() else min(SEARCH_RETRY_DELAY * 2 ** (attempt - 1), 10))
 
 def wiki_api(lang: str, **params) -> dict:
     url = f"https://{lang}.wikipedia.org/w/api.php?" + urlencode({**params, "format": "json", "formatversion": 2})
@@ -440,6 +441,12 @@ def search_web(query: str) -> list[dict]:
             with suppress_all_output():
                 with DDGS() as ddgs:
                     results = list(ddgs.text(query, max_results=10, backend=SEARCH_BACKENDS[(attempt - 1) % len(SEARCH_BACKENDS)]))
+            # Un moteur qui répond à côté (« Los Angeles » pour la crise de Cuba) vaut un échec : on réessaie
+            wanted = word_stems(query) - word_stems(FILLER_WORDS)
+            results = [r for r in results
+                       if not wanted or wanted & word_stems(f"{r.get('title', '')} {r.get('body', '')} {r.get('href', '')}")]
+            if not results:
+                raise ValueError("Aucun résultat sur le sujet")
             failed_searches = 0
             cache_put("search", query, results)
             return results
@@ -447,7 +454,7 @@ def search_web(query: str) -> list[dict]:
             if attempt == attempts:
                 log.warning(f"Recherche web échouée pour « {query} » après {attempt} essais : {e}")
             else:
-                time.sleep(SEARCH_RETRY_DELAY * 2 ** (attempt - 1))
+                time.sleep(SEARCH_RETRY_DELAY)
     failed_searches += 1
     return []
 
