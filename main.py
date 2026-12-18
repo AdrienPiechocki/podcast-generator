@@ -104,6 +104,8 @@ SUBPART_MAX_WORDS = 500
 SUBPART_ROUNDS = 3
 # Deux questions qui partagent cette part de leurs mots demandent la même chose
 SAME_QUESTION_SHARE = 0.6
+# Deux sous-parties d'une même partie dont les recherches rendent cette part des mêmes pages parlent de la même chose
+SAME_PAGES_SHARE = 0.7
 # Recherche élargie : pages sur le sujet, puis sur les sujets voisins qu'elles citent
 LONG_TOPIC_SOURCES = 6
 MAX_RELATED_SUBJECTS = 8
@@ -1459,7 +1461,8 @@ def read_plan(path: str) -> list[tuple[str, str, str]]:
 
 def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_parts: list[str], taken: list[str],
                   library: list[str], wiki_lang: str, system_date: str, L: dict,
-                  count: int = SUBPARTS, divisions: list[str] = (), own: int = 0) -> list[tuple[str, str, str]]:
+                  count: int = SUBPARTS, divisions: list[str] = (), own: int = 0,
+                  check_strays: bool = True) -> list[tuple[str, str, str]]:
     """(question, notions, documentation) des `count` sous-parties d'une partie, dans un ordre logique.
     Quand le sujet n'est qu'une division d'un ensemble, une sous-partie qui relève d'une autre est écartée."""
     question, query, _ = part
@@ -1470,7 +1473,7 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
 
     # Seul contrôle par sous-partie : la division, un petit appel sans documentation. Celui de la
     # documentation, plus long, n'écartait presque rien
-    documented, seen = [], list(taken)
+    documented, seen, page_sets = [], list(taken), []
     for _ in range(SUBPART_ROUNDS):
         prompt = L["prompts"]["subpart_outline"].format(
             topic=topic, part=question, goal=role["goal"], count=count,
@@ -1486,10 +1489,18 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
             if not part_belongs(sub, points or sub, topic, divisions, own, L):
                 log.info(L["log_messages"]["subpart_dropped"].format(section=sub))
                 continue
-            if not subpart_serves_part(sub, question, role["goal"], topic, L):
+            # Le plan de l'utilisateur est suivi tel quel : ce qu'il demande ne s'écarte pas
+            if check_strays and not subpart_serves_part(sub, question, role["goal"], topic, L):
                 log.info(L["log_messages"]["subpart_strays"].format(section=sub))
                 continue
             own_data = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
+            # Deux questions que des synonymes distinguent (« étrangeté » et « altérité ») ramènent les mêmes pages
+            origins = set(re.findall(r"(?m)^Source: (.+)$", own_data))
+            if any(len(origins & other) >= 2 and len(origins & other) / len(origins | other) >= SAME_PAGES_SHARE
+                   for other in page_sets):
+                log.info(L["log_messages"]["subpart_same_pages"].format(section=sub))
+                continue
+            page_sets.append(origins)
             related = rank_pages(library, f"{sub} {sub_query}")[:RELATED_PAGES]
             documented.append((sub, points, merge_pages(own_data, *related, part_data)))
         if len(documented) == count:
@@ -1666,7 +1677,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     for i, (part, role) in enumerate(outline):
         log.info(msgs["planning_part"].format(i=i + 1, total=len(outline), section=part[0]))
         subparts = plan_subparts(topic, part, role, [q for q in questions if q != part[0]],
-                                 taken, library, wiki_lang, system_date, L, count, divisions, own)
+                                 taken, library, wiki_lang, system_date, L, count, divisions, own, check_strays=not parts)
         if not subparts:
             log.warning(msgs["skipping_section"].format(section=part[0]))
             continue
