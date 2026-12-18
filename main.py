@@ -236,11 +236,12 @@ FILLER_WORDS = "comment pourquoi quels quelles quelle etaient etait sont avec da
 NOISE_DOMAINS = ("pinterest", "reddit", "quora", "forum", "amazon", "ebay", "youtube")
 NO_WEB_DATA = "Pas de données web récentes disponibles."
 # Les moteurs bloquent par moments les requêtes automatiques : on insiste, en alternant les moteurs. Sur le Pi
-# (3 requêtes, 2 essais), seuls le groupe yahoo/brave/mojeek/startpage, « auto », « yahoo » et « bing » rendent parfois
+# (3 requêtes, 2 essais), seuls le groupe yahoo/brave/mojeek/startpage, « yahoo » et « bing » rendent parfois
 # des pages du sujet ; les autres échouent, ou rendent 10 pages à côté (Los Angeles, forums, sites pour adultes)
-# que search_web écarte. Une fois sur trois, et moins quand l'adresse est limitée
+# que search_web écarte. « auto » est exclu : il passe par duckduckgo, dont les délais dépassés ralentissent chaque essai.
+# Une fois sur trois, et moins quand l'adresse est limitée
 SEARCH_ATTEMPTS = 6
-SEARCH_BACKENDS = ["yahoo,brave,mojeek,startpage", "auto", "bing", "yahoo"]
+SEARCH_BACKENDS = ["yahoo,brave,mojeek,startpage", "bing", "yahoo"]
 SEARCH_RETRY_DELAY = 2  # secondes entre deux essais (le moteur ne répond qu'une fois sur deux ou trois)
 # Après autant de recherches échouées d'affilée, le moteur bloque : moins d'essais jusqu'à ce qu'il réponde
 SEARCH_BLOCKED_AFTER = 2
