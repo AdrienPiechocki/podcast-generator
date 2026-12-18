@@ -958,6 +958,8 @@ FIX_PASSAGES = 12
 MAX_NEW_WORDS = 0.5
 # Une correction ajoute quelques mots (un nom, un verbe) ; au-delà elle recopie autre chose que la source dit
 MAX_NEW_STEMS = 5
+# Une correction dont cette part des mots est déjà dans la phrase voisine la redit
+NEIGHBOUR_SHARE = 0.6
 # Une partie sans documentation reçoit d'autres questions avant d'être abandonnée
 REPLACEMENT_TRIES = 2
 # Faits que la documentation doit apporter à une question : compter est plus stable qu'un oui ou non
@@ -1127,6 +1129,18 @@ def loses_attested_name(sentence: str, rewritten: str, sources: list[str]) -> bo
     return False
 
 
+def repeats_neighbour(rewritten: str, doubt: dict) -> bool:
+    """La « correction » redit la phrase d'avant ou d'après : le contrôle a remplacé le fait faux par celui
+    d'à côté, et l'auditeur l'entendrait deux fois de suite."""
+    stems = sentence_stems(rewritten)
+    previous = SENTENCE_END.split(doubt["context"].strip())[-1] if doubt["context"] != "-" else ""
+    for neighbour in (previous, doubt["following"]):
+        other = sentence_stems(neighbour)
+        if len(stems) >= MIN_SENTENCE_STEMS and other and len(stems & other) / len(stems) >= NEIGHBOUR_SHARE:
+            return True
+    return False
+
+
 def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
     """Corrige ou retire les phrases signalées. Retourne le texte et, pour chacune,
     (phrase d'origine, reproche, nouvelle phrase : vide si retirée, None si laissée telle quelle)."""
@@ -1143,7 +1157,8 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
             log.warning(f"Phrase non corrigée ({e}) : {sentence}")
             answer = ""
         rewritten = clean_text(extract_tag(answer, "C") or "").strip()
-        off_subject = bool(rewritten) and (changes_subject(sentence, rewritten) or talks_about_sources(sentence, rewritten, L))
+        off_subject = bool(rewritten) and (changes_subject(sentence, rewritten) or talks_about_sources(sentence, rewritten, L)
+                                           or repeats_neighbour(rewritten, doubt))
         if rewritten and not off_subject and loses_attested_name(sentence, rewritten, sources):
             # Le contrôle a comparé la phrase à des passages sans rapport : son nom est pourtant dans les sources
             log.debug(f"Fausse alerte (nom attesté retiré) : {sentence}")
@@ -1390,6 +1405,17 @@ def subpart_serves_part(sub: str, part: str, goal: str, topic: str, L: dict) -> 
     return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
 
 
+def same_asked(question: str, accepted: list[str], L: dict) -> bool:
+    """La question redemande-t-elle ce qu'une sous-partie déjà retenue demande ? Des synonymes (« étrangeté »,
+    « altérité ») échappent à la comparaison des mots. Seul un « oui » l'écarte."""
+    if not accepted or "same_asked" not in L["prompts"]:
+        return False
+    listed = "\n".join(f"- {q}" for q in accepted)
+    answer = call_llm(L["prompts"]["same_asked"].format(question=question, accepted=listed), temperature=0, max_tokens=200)
+    log.debug(f"Même question ? {question} → {answer}")
+    return bool(re.search(r"\[(OUI|YES)\]", answer, re.IGNORECASE))
+
+
 def part_belongs(question: str, goal: str, topic: str, divisions: list[str], own: int, L: dict) -> bool:
     """Le thème est-il traité dans la division qu'est le sujet ? Le modèle ne donne qu'un numéro :
     interrogé par oui ou non, il accepte « Prima secundae » dans la « Prima pars »."""
@@ -1505,9 +1531,12 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
             if not part_belongs(sub, points or sub, topic, divisions, own, L):
                 log.info(L["log_messages"]["subpart_dropped"].format(section=sub))
                 continue
-            # Le plan de l'utilisateur est suivi tel quel : ce qu'il demande ne s'écarte pas
+            # Avec un plan fourni : le contrôle écartait à tort des sous-parties que l'objectif de la partie citait
             if check_strays and not subpart_serves_part(sub, question, role["goal"], topic, L):
                 log.info(L["log_messages"]["subpart_strays"].format(section=sub))
+                continue
+            if same_asked(sub, [d[0] for d in documented], L):
+                log.info(L["log_messages"]["subpart_same_asked"].format(section=sub))
                 continue
             own_data = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
             # Deux questions que des synonymes distinguent (« étrangeté » et « altérité ») ramènent les mêmes pages
