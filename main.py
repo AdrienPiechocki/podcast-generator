@@ -104,10 +104,12 @@ SUBPART_MAX_WORDS = 500
 SUBPART_ROUNDS = 3
 # Deux questions qui partagent cette part de leurs mots demandent la même chose
 SAME_QUESTION_SHARE = 0.6
-# Deux sous-parties d'une même partie dont les recherches rendent cette part des mêmes pages parlent de la même chose
-SAME_PAGES_SHARE = 0.7
-# Pages qu'une recherche doit rapporter pour que celles du sujet ne soient pas ajoutées en secours
-MIN_OWN_PAGES = 3
+# Recherche d'une partie : une par chose que son objectif liste (au plus), pages en dessous desquelles celles du
+# sujet s'ajoutent en secours ; pages données à une sous-partie, et nombre en dessous duquel elle cherche seule
+PART_SEARCHES = 6
+MIN_PART_PAGES = 4
+SUBPART_PAGES = 6
+MIN_SUBPART_PAGES = 2
 # Recherche élargie : pages sur le sujet, puis sur les sujets voisins qu'elles citent
 LONG_TOPIC_SOURCES = 6
 MAX_RELATED_SUBJECTS = 8
@@ -1498,25 +1500,55 @@ def read_plan(path: str) -> list[tuple[str, str, str]]:
     return parts
 
 
+def source_of(page: str) -> str:
+    found = re.search(r"(?m)^Source: (.+)$", page)
+    return found.group(1) if found else page
+
+
+def research_part(topic: str, part: tuple[str, str, str], role: dict, library: list[str], wiki_lang: str, L: dict) -> list[str]:
+    """Les pages d'une partie, cherchées avant d'en choisir les sous-parties : une recherche pour la partie,
+    puis une pour chaque chose que son objectif liste. Les sous-parties se choisissent dans ce qui est trouvé,
+    et non l'inverse : une question posée d'abord se heurte à une recherche qui échoue ou rend d'autres pages."""
+    question, query, _ = part
+    search = dict(default="", wiki_lang=wiki_lang, topic=topic)
+    # Le modèle traduit chaque chose de l'objectif en recherche : les pages sont surtout en anglais, et une
+    # recherche en français accolée à un nom anglais ne rend presque rien
+    queries = []
+    if "part_searches" in L["prompts"]:
+        raw = call_llm(L["prompts"]["part_searches"].format(topic=topic, part=question, goal=role["goal"], keywords=query,
+                                                            count=PART_SEARCHES), temperature=0.2, max_tokens=300)
+        queries = [q.strip() for q in extract_tag_list(raw, "R") if len(q.split()) >= 2][:PART_SEARCHES]
+    pages = split_pages(get_section_context(query, fallback=topic, question=question, **search))
+    for item in queries:
+        pages += split_pages(get_web_context(item, default="", max_sources=MAX_SOURCES, focus=f"{question} {item}",
+                                             wiki_lang=wiki_lang, topic=topic))
+    # Une page ne compte qu'une fois, même trouvée par plusieurs recherches
+    unique: dict[str, str] = {}
+    for page in pages:
+        unique.setdefault(source_of(page), page)
+    pages = list(unique.values())
+    if len(pages) < MIN_PART_PAGES:
+        pages += [p for p in rank_pages(library, f"{question} {query}") if source_of(p) not in unique]
+    return pages
+
+
 def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_parts: list[str], taken: list[str],
                   library: list[str], wiki_lang: str, system_date: str, L: dict,
                   count: int = SUBPARTS, divisions: list[str] = (), own: int = 0,
-                  check_strays: bool = True, lean: bool = False) -> list[tuple[str, str, str]]:
+                  check_strays: bool = True) -> list[tuple[str, str, str]]:
     """(question, notions, documentation) des `count` sous-parties d'une partie, dans un ordre logique.
-    Quand le sujet n'est qu'une division d'un ensemble, une sous-partie qui relève d'une autre est écartée.
-    `lean` (plan fourni) : les pages du sujet ne servent qu'en secours, quand la recherche de la partie ou de la
-    sous-partie en rapporte moins de MIN_OWN_PAGES ; une sous-partie qui en rapporte si peu doit alors être documentée."""
+    La partie est d'abord recherchée à fond (research_part) : le modèle propose ses sous-parties d'après ces
+    pages, et chacune reçoit celles qui lui répondent le mieux. Quand le sujet n'est qu'une division d'un
+    ensemble, une sous-partie qui relève d'une autre est écartée."""
     question, query, _ = part
     search = dict(default="", wiki_lang=wiki_lang, topic=topic)
-    own_part = get_section_context(query, fallback=topic, question=question, **search)
-    part_origins = set(re.findall(r"(?m)^Source: (.+)$", own_part))
-    part_data = merge_pages(own_part, *(rank_pages(library, f"{question} {query}")
-                                        if not lean or len(split_pages(own_part)) < MIN_OWN_PAGES else []))
+    pages = research_part(topic, part, role, library, wiki_lang, L)
+    log.info(L["log_messages"]["part_researched"].format(pages=len(pages)))
+    part_data = merge_pages(*pages)
     system_prompt = system_date + L["prompts"]["system_data"].format(context=part_data)
 
-    # Seul contrôle par sous-partie : la division, un petit appel sans documentation. Celui de la
-    # documentation, plus long, n'écartait presque rien
-    documented, seen, page_sets = [], list(taken), []
+    # Contrôles par sous-partie : la division, la dérive et le doublon, de petits appels sans documentation
+    documented, seen = [], list(taken)
     for _ in range(SUBPART_ROUNDS):
         prompt = L["prompts"]["subpart_outline"].format(
             topic=topic, part=question, goal=role["goal"], count=count,
@@ -1539,23 +1571,12 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
             if same_asked(sub, [d[0] for d in documented], L):
                 log.info(L["log_messages"]["subpart_same_asked"].format(section=sub))
                 continue
-            own_data = get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)
-            # Deux questions que des synonymes distinguent (« étrangeté » et « altérité ») ramènent les mêmes pages
-            # Quand la recherche de la sous-partie échoue, elle se rabat sur celle de la partie : mêmes pages pour
-            # toutes les sous-parties. Ces pages-là ne disent rien de cette question : on ne compte que les siennes
-            origins = set(re.findall(r"(?m)^Source: (.+)$", own_data)) - part_origins
-            if any(len(origins & other) >= 2 and len(origins & other) / len(origins | other) >= SAME_PAGES_SHARE
-                   for other in page_sets):
-                log.info(L["log_messages"]["subpart_same_pages"].format(section=sub))
-                continue
-            page_sets.append(origins)
-            related = [] if lean and len(origins) >= MIN_OWN_PAGES else rank_pages(library, f"{sub} {sub_query}")[:RELATED_PAGES]
-            data = merge_pages(own_data, *related, part_data)
-            # Sans documentation sur la question, le modèle comble le vide en inventant
-            if lean and len(origins) < MIN_OWN_PAGES and not section_is_documented(sub, data, L):
-                log.info(L["log_messages"]["subpart_undocumented"].format(section=sub))
-                continue
-            documented.append((sub, points, data))
+            # Les pages de la partie qui répondent le mieux ; une recherche propre seulement si presque aucune ne
+            # convient. La sous-partie n'est jamais écartée faute de documentation : elle vient de ces pages
+            best = rank_pages(pages, f"{sub} {sub_query}")[:SUBPART_PAGES]
+            if len(best) < MIN_SUBPART_PAGES:
+                best = split_pages(get_section_context(sub_query, fallback=f"{topic} {role['search']}", question=sub, **search)) + best
+            documented.append((sub, points, merge_pages(*best, part_data)))
         if len(documented) == count:
             break
     return documented
@@ -1732,7 +1753,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     for i, (part, role) in enumerate(outline):
         log.info(msgs["planning_part"].format(i=i + 1, total=len(outline), section=part[0]))
         subparts = plan_subparts(topic, part, role, [q for q in questions if q != part[0]],
-                                 taken, library, wiki_lang, system_date, L, count, divisions, own, check_strays=not parts, lean=bool(parts))
+                                 taken, library, wiki_lang, system_date, L, count, divisions, own, check_strays=not parts)
         if not subparts:
             log.warning(msgs["skipping_section"].format(section=part[0]))
             continue
