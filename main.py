@@ -435,6 +435,13 @@ failed_searches = 0  # d'affilée
 SEARCH_BREAKER_AFTER = 3
 SEARCH_BREAKER_SECONDS = 600
 engines_paused_until = 0.0
+# Code de sortie d'un podcast annulé parce que les moteurs sont suspendus (EX_TEMPFAIL : à retenter plus tard).
+# La radio le reconnaît et prévient l'utilisateur
+SEARCH_SUSPENDED_EXIT = 75
+
+class SearchSuspended(BaseException):
+    """Les moteurs de recherche refusent l'adresse : le podcast serait écrit sans sources. Elle hérite de BaseException
+    pour traverser les « except Exception » de la génération, qui l'avaleraient."""
 
 def search_web(query: str) -> list[dict]:
     global failed_searches, engines_paused_until
@@ -472,8 +479,8 @@ def search_web(query: str) -> list[dict]:
     failed_searches += 1
     if failed_searches >= SEARCH_BREAKER_AFTER:
         engines_paused_until = time.time() + SEARCH_BREAKER_SECONDS
-        log.warning(f"Moteurs de recherche suspendus {SEARCH_BREAKER_SECONDS // 60} min après {failed_searches} échecs d'affilée : "
-                    "cache et Wikipédia seulement")
+        log.warning(f"Moteurs de recherche suspendus {SEARCH_BREAKER_SECONDS // 60} min après {failed_searches} échecs d'affilée")
+        raise SearchSuspended(f"Les moteurs de recherche refusent cette adresse ({failed_searches} échecs d'affilée)")
     return []
 
 def get_web_context(query: str, current_date: str = "", fallback: str = "", default: str = NO_WEB_DATA, max_sources: int = MAX_SOURCES, focus: str = "", wiki_lang: str = "", topic: str = "") -> str:
@@ -2436,6 +2443,9 @@ if __name__ == "__main__":
 
     try:
         create_podcast(topic=(leftover if args else None), lang=lang_arg, theme=theme_arg, length=length, parts=parts, subparts=subparts)
+    except SearchSuspended as e:
+        log.error(f"Podcast annulé : {e}. Réessayez plus tard, ou depuis une autre adresse")
+        sys.exit(SEARCH_SUSPENDED_EXIT)
     except Exception:
         log.exception("Échec de la génération du podcast")
         sys.exit(1)

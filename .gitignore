@@ -210,3 +210,6 @@ __marimo__/
 models/
 podcast*
 .podcast_history.json
+
+# Cache des recherches et des pages (voir README)
+/cache/
