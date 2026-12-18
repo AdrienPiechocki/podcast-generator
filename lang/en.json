@@ -5,6 +5,7 @@
   "foreign_words": "\\b(?:le|la|les|de|des|du|un|une|et|est|sont|que|qui|dans|pour|avec|ce|cette)\\b",
   "native_words": "\\b(?:the|of|and|is|are|to|with|that|this|for|from|by|it|be|has|have|their|into)\\b",
   "back_reference": "^(?:He|She|It|They|This|That|These|Those|His|Her|Its|Their|Such|On the other hand|Conversely|By contrast|In contrast)\\b",
+  "source_talk": "\\b(?:the |these |those )?(?:sources?|passages?|provided texts?)\\b|\\bWikipedia page\\b|\\bmentioned in\\b",
   "back_reference_inner": "^(?:\\S+\\s+){1,6}?(?:these|those|this)\\s+(?!year|week|episode|podcast|time)",
   "topics": [
     "Linux",

@@ -727,13 +727,13 @@ def dedup_reference(L: dict) -> str:
     return "|".join(p for p in (L.get("back_reference"), L.get("back_reference_inner")) if p)
 
 
-def keep_antecedents(sentences: list[str], dropped: set[int], back_reference: str) -> list[str]:
+def keep_antecedents(sentences: list[str], dropped: set[int], back_reference: str, forced: frozenset = frozenset()) -> list[str]:
     """Les phrases qui restent. Une redite est gardée quand la suivante renvoie à elle (« Il », « Cette
     victoire ») : mieux vaut répéter que laisser un renvoi sans personne."""
     dropped = set(dropped)
     # De la fin vers le début : une phrase reprise peut elle-même renvoyer à la précédente
     for i in range(len(sentences) - 2, -1, -1):
-        if back_reference and i + 1 not in dropped and re.match(back_reference, sentences[i + 1]):
+        if back_reference and i + 1 not in dropped and i not in forced and re.match(back_reference, sentences[i + 1]):
             dropped.discard(i)
     return [s for i, s in enumerate(sentences) if i not in dropped]
 
@@ -751,16 +751,22 @@ def drop_repeated_sentences(text: str, previous_texts: list[str], share: float =
 
     kept_paragraphs = []
     for paragraph in paragraphs:
-        dropped = set()
+        dropped, forced = set(), set()
+        first = len(said)  # les phrases d'avant sont celles des textes précédents
         for i, sentence in enumerate(paragraph):
             stems = sentence_stems(sentence)
             total = weight(stems)
-            if (len(stems) >= MIN_SENTENCE_STEMS and total
-                    and any(weight(stems & other) / total >= share for other in said)):
-                dropped.add(i)
-                continue
+            if len(stems) >= MIN_SENTENCE_STEMS and total:
+                twins = [k for k, other in enumerate(said) if weight(stems & other) / total >= share]
+                if twins:
+                    dropped.add(i)
+                    # La jumelle est quelques phrases plus haut dans le même paragraphe : « Cela » la reprend
+                    # aussi bien. Garder la redite pour ce renvoi la ferait entendre deux fois de suite
+                    if any(k >= first for k in twins):
+                        forced.add(i)
+                    continue
             said.append(stems)
-        kept = keep_antecedents(paragraph, dropped, back_reference)
+        kept = keep_antecedents(paragraph, dropped, back_reference, frozenset(forced))
         for sentence in (s for s in paragraph if s not in kept):
             log.debug(f"Redite retirée : {sentence}")
         if kept:
@@ -1086,6 +1092,29 @@ def changes_subject(sentence: str, rewritten: str) -> bool:
     return bool(stems) and len(stems - sentence_stems(sentence)) / len(stems) > MAX_NEW_WORDS
 
 
+def talks_about_sources(sentence: str, rewritten: str, L: dict) -> bool:
+    """La « correction » parle des sources elles-mêmes (« mentionné dans les sources », « la page Wikipédia… »)
+    alors que la phrase d'origine n'en parlait pas : elle serait lue telle quelle à l'antenne."""
+    pattern = L.get("source_talk")
+    return bool(pattern and re.search(pattern, rewritten, re.IGNORECASE) and not re.search(pattern, sentence, re.IGNORECASE))
+
+
+def loses_attested_name(sentence: str, rewritten: str, sources: list[str]) -> bool:
+    """Un mot d'un nom propre est changé par la réécriture (« Ted Peterson » devenu « Career Peterson »)
+    alors que les sources contiennent le nom d'origine : le contrôle s'est trompé de passage."""
+    def names(text: str) -> list[list[str]]:
+        return [run.split() for run in re.findall(r"[A-ZÀ-ÖØ-Þ][\wÀ-ÿ'’-]+(?: [A-ZÀ-ÖØ-Þ][\wÀ-ÿ'’-]+)+", text)]
+    text = plain_text("\n".join(sources))
+    after = names(rewritten)
+    for run in names(sentence):
+        full = " ".join(run)
+        if re.search(rf"\b{re.escape(plain_text(full))}\b", text) and not any(full in " ".join(r) for r in after):
+            # Un autre nom de la réécriture garde au moins un mot de celui-ci : il l'a altéré
+            if any(set(r) & set(run) and set(r) != set(run) for r in after):
+                return True
+    return False
+
+
 def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
     """Corrige ou retire les phrases signalées. Retourne le texte et, pour chacune,
     (phrase d'origine, reproche, nouvelle phrase : vide si retirée, None si laissée telle quelle)."""
@@ -1101,7 +1130,11 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
             log.warning(f"Phrase non corrigée ({e}) : {sentence}")
             answer = ""
         rewritten = clean_text(extract_tag(answer, "C") or "").strip()
-        off_subject = bool(rewritten) and changes_subject(sentence, rewritten)
+        off_subject = bool(rewritten) and (changes_subject(sentence, rewritten) or talks_about_sources(sentence, rewritten, L))
+        if rewritten and not off_subject and loses_attested_name(sentence, rewritten, sources):
+            # Le contrôle a comparé la phrase à des passages sans rapport : son nom est pourtant dans les sources
+            log.debug(f"Fausse alerte (nom attesté retiré) : {sentence}")
+            continue
         if off_subject or re.search(r"\[(SUPPRIMER|DELETE)\]", answer, re.IGNORECASE):
             # La retirer ne doit ni vider un paragraphe ni laisser un renvoi sans personne
             if not doubt["alone"] and not (back_reference and re.match(back_reference, doubt["following"])):
