@@ -104,7 +104,7 @@ run.bat --lang en "Containerization in critical environments"
 | `--lang` | Language code (e.g. `fr`, `en`) | Interactive menu |
 | `--theme` | Any theme (it need not be in the language file's list); the model finds a title within it. Ignored if a title is given | Random theme from the list |
 | `--format` | `short` (or `court`): about 10 minutes of audio. `long`: at least three times longer, see below | `short` |
-| `--subparts` | Sub-parts per part for the long format, 1 to 10 | `3` |
+| `--subparts` | Sub-parts per part for the long format, 1 to 10 | `4` |
 | `--plan` | File with your own parts for the long format, see below | Built by the model |
 | `--no-cache` | Ignore the cache of searches and pages and download everything again | Off (cache on) |
 | `--debug` | Also show the `[DEBUG]` log lines | Off |
@@ -120,7 +120,7 @@ Search results, downloaded pages and Wikipedia answers are kept for 7 days in th
 ./run.sh --lang fr --format long
 ```
 
-The plan is built for the topic, like that of an essay (the short format always follows the same five angles), and each of its parts is checked against what Wikipedia says the topic contains, so that a part of a work does not drift into the rest of it. Its five parts are each split into 3 sub-parts (`--subparts N` changes this number), each told from its own fact cards in 350 to 550 words as in the short format (the narrator knows the end of the previous sub-part and the question of the next, so no separate transition is written), between an introduction that states the central question and the plan, and a conclusion that answers it. Research is wider: the subjects related to the topic that the first pages mention are searched too, and each sub-part has its own search.
+The plan is built for the topic, like that of an essay (the short format always follows the same five angles), and each of its parts is checked against what Wikipedia says the topic contains, so that a part of a work does not drift into the rest of it. Its five parts are each split into 4 sub-parts (`--subparts N` changes this number), each told from its own fact cards in 250 to 550 words as in the short format, then a repeat check per part (the narrator knows the end of the previous sub-part and the question of the next, so no separate transition is written), between an introduction that states the central question and the plan, and a conclusion that answers it. Research is wider: the subjects related to the topic that the first pages mention are searched too, and each sub-part has its own search.
 
 To choose the parts yourself, give a title and a file with one question per line, optionally followed by search keywords and what the part must explain, separated by `|`. Empty lines and lines starting with `#` are ignored. A relative path is read from the project folder. `plan.exemple.txt` is a complete example. The parts are used as written, without any check; the sub-parts are still planned by the model.
 

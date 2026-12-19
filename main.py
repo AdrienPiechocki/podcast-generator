@@ -111,13 +111,14 @@ HOOK_COVERAGE_STEMS = 4
 # Longueur d'une étape, en mots (format court, format long)
 BEAT_CAP = 450
 LONG_BEAT_CAP = 550
+LONG_BEAT_FLOOR = 250
 # Format long : fiches déjà données, rappelées à l'extraction de la suivante (au-delà, le prompt grossit sans gain)
 LONG_USED_FACTS = 40
 # Idées déjà dites rappelées à chaque étape, pour qu'elle n'explique pas deux fois la même notion
 MAX_COVERED = 3000
 # Parties du plan, puis sous-parties de chacune (3 par défaut, réglable avec --subparts)
 PARTS = 5
-SUBPARTS = 3
+SUBPARTS = 4
 MAX_SUBPARTS = 10
 SUBPART_ROUNDS = 3
 # Deux questions qui partagent cette part de leurs mots demandent la même chose
@@ -1409,19 +1410,20 @@ def localize_numbers(text: str, L: dict) -> str:
     return re.sub(r"(?<![\d.,])(\d{1,3})\.(\d{1,2}|\d{4,})(?![\d.])", r"\1,\2", text)
 
 
-def beat_words(facts: list[str], cap: int) -> str:
-    """Longueur demandée : proportionnelle aux faits, pour qu'une étape peu documentée ne soit pas gonflée de généralités."""
-    high = min(cap, max(200, 60 * len(facts)))
-    return f"{min(max(120, 40 * len(facts)), high - 80)} à {high}"
+def beat_words(facts: list[str], cap: int, floor: int = 120) -> str:
+    """Longueur demandée : proportionnelle aux faits, pour qu'une étape peu documentée ne soit pas gonflée de généralités.
+    `floor` : la longueur minimale, plus haute au format long, où des étapes maigres s'additionnent."""
+    high = min(cap, max(floor + 80, 60 * len(facts)))
+    return f"{min(max(floor, 40 * len(facts)), high - 80)} à {high}"
 
 
 def generate_beat(topic: str, central: str, beat: str, facts: list[str], position: tuple[int, int], previous: str,
-                  upcoming: str, opening: str, L: dict, system_prompt: str, rules: str = "", cap: int = BEAT_CAP, covered: str = "") -> str:
+                  upcoming: str, opening: str, L: dict, system_prompt: str, rules: str = "", cap: int = BEAT_CAP, covered: str = "", floor: int = 120) -> str:
     """Une étape du récit, écrite à partir de ses seules fiches. `previous` : ce qui vient d'être dit,
     `upcoming` : l'étape suivante, `opening` : l'accroche que l'introduction racontera."""
     number, total = position
     prompt = L["prompts"]["beat_generation"].format(
-        topic=topic, central=central, beat=beat, number=number, total=total, words=beat_words(facts, cap),
+        topic=topic, central=central, beat=beat, number=number, total=total, words=beat_words(facts, cap, floor),
         covered=L["prompts"]["beat_covered"].format(text=covered) if covered else "",
         facts="\n".join(f"- {f}" for f in facts),
         previous=(L["prompts"]["beat_previous"].format(text=previous) if previous
@@ -1989,13 +1991,15 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
             cards.append((part_question, section, facts, part_number, role.get("rules", "")))
     if not cards:
         raise GenerationError("Aucune fiche de faits : génération arrêtée")
-    hook = choose_hook(topic, central or topic, [facts[0] for _, _, facts, _, _ in cards], L)
+    # Dans les deux premières parties : une accroche tirée de la fin de l'épisode ouvrirait la rétrospective au milieu
+    hook = choose_hook(topic, central or topic, [facts[0] for _, _, facts, number, _ in cards if number <= 1] or [facts[0] for _, _, facts, _, _ in cards], L)
     for i, (part_question, section, facts, part_number, rules) in enumerate(cards):
         if hook and facts[0] == hook:
             cards[i] = (part_question, section, facts[1:] or facts, part_number, rules)
     started = log_duration("time_cards", started, L)
 
     body: list[str] = []
+    body_part: list[int] = []   # la partie de chaque texte
     ideas: list[dict] = []
     part_ideas: dict[str, list[str]] = {}
     for done, (part_question, section, facts, part_number, rules) in enumerate(cards, 1):
@@ -2005,14 +2009,23 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         if done < len(cards) and cards[done][3] != part_number:
             upcoming = f"{cards[done][0]} {upcoming}"
         previous = body[-1].split("\n\n")[-1] if body else ""
-        text = generate_beat(topic, central or topic, section, facts, (done, len(cards)), previous, upcoming, hook, L, system_date, rules, LONG_BEAT_CAP, "\n".join(i["ideas"] for i in ideas)[-MAX_COVERED:])
+        text = generate_beat(topic, central or topic, section, facts, (done, len(cards)), previous, upcoming, hook, L, system_date, rules, LONG_BEAT_CAP, "\n".join(i["ideas"] for i in ideas)[-MAX_COVERED:], LONG_BEAT_FLOOR)
         text = drop_repeated_sentences(text, [*body, hook] if hook else body, back_reference=dedup_reference(L))
         if not text:
             continue
         body.append(text)
+        body_part.append(part_number)
         idea = resume_section(text, L)
         ideas.append(idea)
         part_ideas.setdefault(part_question, []).append(idea["ideas"])
+
+    # Une relecture par partie : ses sous-parties se recoupent plus que celles de deux parties différentes
+    log.info(msgs.get("removing_repeats", "Removing repeated passages..."))
+    for number in dict.fromkeys(body_part):
+        indexes = [i for i, part in enumerate(body_part) if part == number]
+        if len(indexes) > 1:
+            for i, new in zip(indexes, remove_repeated_passages([body[i] for i in indexes], L)):
+                body[i] = new or body[i]
 
     log.info(msgs["generating_intro"])
     # Les idées sont données par partie : en vrac, le modèle prête à une partie ce qu'une autre a dit
