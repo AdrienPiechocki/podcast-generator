@@ -105,10 +105,12 @@ EPISODE_SOURCES = 5
 # Deux fiches qui partagent cette part de leurs mots disent la même chose
 SAME_FACT_SHARE = 0.6
 # Longueur d'une étape, en mots (format court, format long)
-BEAT_WORDS = "250 à 450"
-LONG_BEAT_WORDS = "350 à 550"
+BEAT_CAP = 450
+LONG_BEAT_CAP = 550
 # Format long : fiches déjà données, rappelées à l'extraction de la suivante (au-delà, le prompt grossit sans gain)
 LONG_USED_FACTS = 40
+# Idées déjà dites rappelées à chaque étape, pour qu'elle n'explique pas deux fois la même notion
+MAX_COVERED = 3000
 # Parties du plan, puis sous-parties de chacune (3 par défaut, réglable avec --subparts)
 PARTS = 5
 SUBPARTS = 3
@@ -1328,13 +1330,27 @@ def extract_facts(topic: str, beat: str, documentation: str, used: list[str], L:
             log.debug(f"Fiche écartée, un nombre n'est pas dans la documentation : {card}")
             continue
         stems = word_stems(card)
+        # Une page sur un domaine plus large (le rendu 3D pour un épisode sur la latence) donne des faits sans lien
+        if not stems & (word_stems(topic) | word_stems(beat)):
+            log.debug(f"Fiche écartée, aucun mot du sujet ni de la partie : {card}")
+            continue
         if any(len(stems & other) / max(1, len(stems | other)) >= SAME_FACT_SHARE for other in map(word_stems, [*used, *facts])):
             continue
         facts.append(card)
     return facts[:MAX_BEAT_FACTS]
 
 
-def document_beat(topic: str, beat: tuple[str, str], used: list[str], web_data: str, wiki_lang: str, L: dict, system_prompt: str,
+def facts_on_topic(topic: str, central: str, beat: str, facts: list[str], L: dict) -> bool:
+    """Les fiches parlent-elles du sujet de l'épisode, et pas d'un domaine voisin ou d'un homonyme ?"""
+    if "facts_check" not in L["prompts"]:
+        return True
+    answer = call_llm(L["prompts"]["facts_check"].format(topic=topic, central=central, beat=beat,
+                                                         facts="\n".join(f"- {f}" for f in facts)), temperature=0, max_tokens=250)
+    log.debug(f"Fiches dans le sujet ? {answer}")
+    return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
+
+
+def document_beat(topic: str, central: str, beat: tuple[str, str], used: list[str], web_data: str, wiki_lang: str, L: dict, system_prompt: str,
                   required: bool = False) -> Optional[tuple[list[str], str]]:
     """(fiches, documentation) d'une étape, ou None si les sources n'y répondent pas.
     Une seconde recherche, plus large, avant d'abandonner."""
@@ -1349,20 +1365,36 @@ def document_beat(topic: str, beat: tuple[str, str], used: list[str], web_data: 
             data = merge_pages(more, data, web_data)
             facts = extract_facts(topic, question, data, used, L, system_prompt)
     if len(facts) >= MIN_BEAT_FACTS or (required and facts):
-        return facts, data
+        if required or facts_on_topic(topic, central, question, facts, L):
+            return facts, data
+        log.warning(f"Fiches hors sujet, partie écartée : {question}")
     return None
 
 
+def localize_numbers(text: str, L: dict) -> str:
+    """En français la virgule marque les décimales : « 74.7 » devient « 74,7 » (« 1.000 » reste un millier)."""
+    if not L.get("locale", "").startswith("fr"):
+        return text
+    return re.sub(r"(?<![\d.,])(\d{1,3})\.(\d{1,2}|\d{4,})(?![\d.])", r"\1,\2", text)
+
+
+def beat_words(facts: list[str], cap: int) -> str:
+    """Longueur demandée : proportionnelle aux faits, pour qu'une étape peu documentée ne soit pas gonflée de généralités."""
+    high = min(cap, max(200, 60 * len(facts)))
+    return f"{min(max(120, 40 * len(facts)), high - 80)} à {high}"
+
+
 def generate_beat(topic: str, central: str, beat: str, facts: list[str], position: tuple[int, int], previous: str,
-                  upcoming: str, opening: str, L: dict, system_prompt: str, rules: str = "", words: str = BEAT_WORDS) -> str:
+                  upcoming: str, opening: str, L: dict, system_prompt: str, rules: str = "", cap: int = BEAT_CAP, covered: str = "") -> str:
     """Une étape du récit, écrite à partir de ses seules fiches. `previous` : ce qui vient d'être dit,
     `upcoming` : l'étape suivante, `opening` : l'accroche que l'introduction racontera."""
     number, total = position
     prompt = L["prompts"]["beat_generation"].format(
-        topic=topic, central=central, beat=beat, number=number, total=total, words=words,
+        topic=topic, central=central, beat=beat, number=number, total=total, words=beat_words(facts, cap),
+        covered=L["prompts"]["beat_covered"].format(text=covered) if covered else "",
         facts="\n".join(f"- {f}" for f in facts),
         previous=(L["prompts"]["beat_previous"].format(text=previous) if previous
-                  else L["prompts"]["beat_first"].format(hook=opening) if opening else L["prompts"]["beat_start"]),
+                  else L["prompts"]["beat_first"] if opening else L["prompts"]["beat_start"]),
         upcoming="\n".join(filter(None, [
             L["prompts"]["beat_upcoming"].format(question=upcoming) if upcoming else L["prompts"]["beat_last"],
             L["prompts"]["writing_rules_label"].format(rules=rules) if rules else ""])),
@@ -1386,14 +1418,20 @@ def generate_cold_open(topic: str, central: str, hook: str, body: list[str], L: 
     prompt = L["prompts"]["cold_open"].format(topic=topic, central=central, hook=hook or "-",
                                               script="\n\n".join(body), style=L["target_style"])
     raw = call_llm(prompt, system_prompt, temperature=0.8, max_tokens=700)
-    return clean_text(extract_tag(raw, "I") or raw)
+    return localize_numbers(clean_text(extract_tag(raw, "I") or raw), L)
 
 
 def generate_closing(topic: str, central: str, ideas: list[dict], L: dict, system_prompt: str) -> str:
     points = "\n".join(f"- {s['ideas']}" for s in ideas if s.get("ideas"))
     prompt = L["prompts"]["closing"].format(topic=topic, central=central, key_points=points, style=L["target_style"])
     raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=700)
-    return clean_text(extract_tag(raw, "C") or raw)
+    return localize_numbers(clean_text(extract_tag(raw, "C") or raw), L)
+
+
+def keep_opening(intro: str, body: list[str], L: dict) -> str:
+    """Le corps fait foi, mais la première phrase de l'introduction est l'accroche : elle ne saute jamais."""
+    first, *rest = SENTENCE_END.split(intro.strip(), maxsplit=1)
+    return " ".join(filter(None, [first, drop_repeats_keeping_some(rest[0], body, dedup_reference(L)) if rest else ""]))
 
 
 def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None) -> str:
@@ -1424,7 +1462,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     used: list[str] = [hook] if hook else []
     documented: list[tuple[str, list[str]]] = []
     for i, beat in enumerate(beats):
-        found = document_beat(topic, beat, used, web_data, wiki_lang, L, system_date + L["prompts"]["system_data"].format(context=web_data), required=not i)
+        found = document_beat(topic, central, beat, used, web_data, wiki_lang, L, system_date + L["prompts"]["system_data"].format(context=web_data), required=not i)
         if not found:
             log.warning(msgs["skipping_section"].format(section=beat[0]))
             continue
@@ -1433,14 +1471,22 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         used += facts
         documented.append((beat[0], facts))
 
+    # Sans accroche valable dans les sources, l'ouverture reprendrait un fait que le corps raconte aussi : on la prend dans les fiches
+    if not hook:
+        hook = choose_hook(topic, central, [facts[0] for _, facts in documented], L)
+        if hook:
+            documented = [(q, [f for f in facts if f != hook] or facts) for q, facts in documented]
+            log.debug(f"Accroche tirée des fiches : {hook}")
+
     sections: list[str] = []
     ideas: list[dict] = []
     for i, (question, facts) in enumerate(documented):
         log.info(msgs["generating_section"].format(i=i + 1, total=len(documented), section=question))
         upcoming = documented[i + 1][0] if i + 1 < len(documented) else ""
         text = generate_beat(topic, central, question, facts, (i + 1, len(documented)), sections[-1].split("\n\n")[-1] if sections else "",
-                             upcoming, hook, L, system_date)
-        text = drop_repeated_sentences(text, sections, back_reference=dedup_reference(L))
+                             upcoming, hook, L, system_date, covered="\n".join(x["ideas"] for x in ideas)[-MAX_COVERED:])
+        # L'introduction raconte l'accroche : le corps ne la redit pas
+        text = drop_repeated_sentences(text, [*sections, hook] if hook else sections, back_reference=dedup_reference(L)) or text
         sections.append(text)
         ideas.append(resume_section(text, L))
 
@@ -1454,7 +1500,7 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
 
     # Le corps fait foi : l'introduction et la conclusion perdent ce qu'il a déjà dit
     conclusion = drop_repeats_keeping_some(conclusion, [intro, *sections], dedup_reference(L))
-    intro = drop_repeats_keeping_some(intro, sections, dedup_reference(L))
+    intro = keep_opening(intro, sections, L)
     sections.insert(0, intro)
     sections.append(conclusion)
 
@@ -1888,6 +1934,9 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
             if len(facts) < MIN_BEAT_FACTS and not (not cards and facts):
                 log.warning(msgs["skipping_section"].format(section=section))
                 continue
+            if cards and not facts_on_topic(topic, central or topic, section, facts, L):
+                log.warning(f"Fiches hors sujet, sous-partie écartée : {section}")
+                continue
             used += facts
             cards.append((part_question, section, facts, part_number, role.get("rules", "")))
     if not cards:
@@ -1908,8 +1957,8 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         if done < len(cards) and cards[done][3] != part_number:
             upcoming = f"{cards[done][0]} {upcoming}"
         previous = body[-1].split("\n\n")[-1] if body else ""
-        text = generate_beat(topic, central or topic, section, facts, (done, len(cards)), previous, upcoming, hook, L, system_date, rules, LONG_BEAT_WORDS)
-        text = drop_repeated_sentences(text, body, back_reference=dedup_reference(L))
+        text = generate_beat(topic, central or topic, section, facts, (done, len(cards)), previous, upcoming, hook, L, system_date, rules, LONG_BEAT_CAP, "\n".join(i["ideas"] for i in ideas)[-MAX_COVERED:])
+        text = drop_repeated_sentences(text, [*body, hook] if hook else body, back_reference=dedup_reference(L))
         if not text:
             continue
         body.append(text)
@@ -1926,7 +1975,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     log.info(msgs["generating_conclusion"])
     conclusion = generate_closing(topic, central or topic, ideas, L, system_date)
     conclusion = drop_repeats_keeping_some(conclusion, [intro, *body], dedup_reference(L))
-    intro = drop_repeats_keeping_some(intro, body, dedup_reference(L))
+    intro = keep_opening(intro, body, L)
 
     log_duration("time_writing", started, L)
     log.info(msgs["content_length"].format(words=word_count("\n\n".join([intro, *body, conclusion]))))
