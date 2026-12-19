@@ -1318,8 +1318,9 @@ def generate_angle(topic: str, web_data: str, L: dict, system_prompt: str) -> tu
     return question or topic, hook, beats
 
 
-def extract_facts(topic: str, beat: str, documentation: str, used: list[str], L: dict, system_prompt: str) -> list[str]:
+def extract_facts(topic: str, beat: str, documentation: str, used: list[str], L: dict, system_prompt: str, known: str = "") -> list[str]:
     """Fiches de faits d'une étape : des phrases autonomes tirées de la documentation, sans nombre inventé
+    (`known` : la documentation générale du sujet, que le modèle voit aussi dans son prompt système)
     et sans redite des étapes précédentes. La première fiche est la plus marquante."""
     already = "\n".join(f"- {f}" for f in used) or "-"
     raw = call_llm(L["prompts"]["fact_cards"].format(topic=topic, beat=beat, context=documentation, used=already, count=MAX_BEAT_FACTS),
@@ -1329,7 +1330,7 @@ def extract_facts(topic: str, beat: str, documentation: str, used: list[str], L:
         card = clean_text(card).lstrip("*-• ").strip()
         if len(card.split()) < 5:
             continue
-        if not supported(card, documentation):
+        if not supported(card, f"{documentation}\n{known}"):
             log.debug(f"Fiche écartée, un nombre n'est pas dans la documentation : {card}")
             continue
         stems = word_stems(card)
@@ -1357,12 +1358,12 @@ def document_beat(topic: str, central: str, beat: tuple[str, str], used: list[st
     subject = " ".join(sorted(proper_nouns(topic))) or topic.split(":")[0].strip()
     search = dict(wiki_lang=wiki_lang, topic=topic, max_sources=BEAT_SOURCES)
     data = get_section_context(query, fallback=subject, default=web_data, question=question, **search)
-    facts = extract_facts(topic, question, data, used, L, system_prompt)
+    facts = extract_facts(topic, question, data, used, L, system_prompt, web_data)
     if len(facts) < MIN_BEAT_FACTS:
         more = get_web_context(f"{subject} {search_keywords(question)}", default="", focus=question, **search)
         if more:
             data = merge_pages(more, data, web_data)
-            facts = extract_facts(topic, question, data, used, L, system_prompt)
+            facts = extract_facts(topic, question, data, used, L, system_prompt, web_data)
     if len(facts) >= MIN_BEAT_FACTS or (required and facts):
         if required or facts_on_topic(topic, central, question, facts, L):
             return facts, data
