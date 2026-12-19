@@ -1330,10 +1330,6 @@ def extract_facts(topic: str, beat: str, documentation: str, used: list[str], L:
             log.debug(f"Fiche écartée, un nombre n'est pas dans la documentation : {card}")
             continue
         stems = word_stems(card)
-        # Une page sur un domaine plus large (le rendu 3D pour un épisode sur la latence) donne des faits sans lien
-        if not stems & (word_stems(topic) | word_stems(beat)):
-            log.debug(f"Fiche écartée, aucun mot du sujet ni de la partie : {card}")
-            continue
         if any(len(stems & other) / max(1, len(stems | other)) >= SAME_FACT_SHARE for other in map(word_stems, [*used, *facts])):
             continue
         facts.append(card)
