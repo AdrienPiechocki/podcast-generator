@@ -464,6 +464,9 @@ engines_paused_until = 0.0
 # La radio le reconnaît et prévient l'utilisateur
 SEARCH_SUSPENDED_EXIT = 75
 
+class OffTopicResults(ValueError):
+    """Le moteur a répondu, mais à côté du sujet : ce n'est pas un refus, il ne compte pas pour le coupe-circuit."""
+
 class SearchSuspended(BaseException):
     """Les moteurs de recherche refusent l'adresse : le podcast serait écrit sans sources. Elle hérite de BaseException
     pour traverser les « except Exception » de la génération, qui l'avaleraient."""
@@ -482,6 +485,7 @@ def search_web(query: str) -> list[dict]:
     # Une pause finie : un seul essai pour savoir si les moteurs répondent de nouveau
     attempts = (1 if failed_searches >= SEARCH_BREAKER_AFTER
                 else SEARCH_BLOCKED_ATTEMPTS if failed_searches >= SEARCH_BLOCKED_AFTER else SEARCH_ATTEMPTS)
+    refused = False   # un moteur a-t-il refusé (erreur, délai dépassé, rien du tout) au lieu de répondre à côté ?
     for attempt in range(1, attempts + 1):
         try:
             with suppress_all_output():
@@ -492,15 +496,18 @@ def search_web(query: str) -> list[dict]:
             results = [r for r in results
                        if not wanted or wanted & word_stems(f"{r.get('title', '')} {r.get('body', '')} {r.get('href', '')}")]
             if not results:
-                raise ValueError("Aucun résultat sur le sujet")
+                raise OffTopicResults("Aucun résultat sur le sujet")
             failed_searches = 0
             cache_put("search", query, results)
             return results
         except Exception as e:
+            refused = refused or not isinstance(e, OffTopicResults)
             if attempt == attempts:
                 log.warning(f"Recherche web échouée pour « {query} » après {attempt} essais : {e}")
             else:
                 time.sleep(SEARCH_RETRY_DELAY)
+    if not refused:
+        return []   # que des réponses à côté du sujet : ni refus, ni preuve que les moteurs répondent
     failed_searches += 1
     if failed_searches >= SEARCH_BREAKER_AFTER:
         engines_paused_until = time.time() + SEARCH_BREAKER_SECONDS
