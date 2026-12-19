@@ -120,7 +120,7 @@ Search results, downloaded pages and Wikipedia answers are kept for 7 days in th
 ./run.sh --lang fr --format long
 ```
 
-The plan is built for the topic, like that of an essay (the short format always follows the same five angles), and each of its parts is checked against what Wikipedia says the topic contains, so that a part of a work does not drift into the rest of it. Its five parts are each split into 3 sub-parts (`--subparts N` changes this number) of 250 to 500 words, joined by transitions, between an introduction that states the central question and the plan, and a conclusion that answers it. Research is wider: the subjects related to the topic that the first pages mention are searched too, and each sub-part has its own search.
+The plan is built for the topic, like that of an essay (the short format always follows the same five angles), and each of its parts is checked against what Wikipedia says the topic contains, so that a part of a work does not drift into the rest of it. Its five parts are each split into 3 sub-parts (`--subparts N` changes this number), each told from its own fact cards in 350 to 550 words as in the short format (the narrator knows the end of the previous sub-part and the question of the next, so no separate transition is written), between an introduction that states the central question and the plan, and a conclusion that answers it. Research is wider: the subjects related to the topic that the first pages mention are searched too, and each sub-part has its own search.
 
 To choose the parts yourself, give a title and a file with one question per line, optionally followed by search keywords and what the part must explain, separated by `|`. Empty lines and lines starting with `#` are ignored. A relative path is read from the project folder. `plan.exemple.txt` is a complete example. The parts are used as written, without any check; the sub-parts are still planned by the model.
 
@@ -132,8 +132,6 @@ To choose the parts yourself, give a title and a file with one question per line
 Qu'est-ce que la doctrine sacrée et comment Thomas d'Aquin prouve-t-il l'existence de Dieu ?
 Comment la Trinité est-elle exposée ? | Thomas d'Aquin Trinité processions relations | Les processions, les relations et les trois Personnes.
 ```
-
-A sub-part that loses a quarter of its words to the removal of repeated sentences is rewritten as a whole.
 
 A sub-part stays shorter when the documentation has nothing more to say (it is logged). The time taken by each step is logged. Generation takes several times longer than the short format.
 

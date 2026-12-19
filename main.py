@@ -82,7 +82,6 @@ MAX_TITLE_CHECKS = 3
 TITLE_ROUNDS = 3
 # Au-delà de ce nombre de noms propres repris des parties précédentes, on réécrit.
 # Des reprises sont normales : toutes les parties parlent du même sujet.
-MAX_REPEATED_NAMES = 5
 # Une phrase est redite quand cette part de ses mots (pondérés par leur rareté) figure
 # déjà dans une seule phrase précédente. En dessous de MIN_SENTENCE_STEMS mots, on la garde.
 REPEATED_SENTENCE_SHARE = 0.5
@@ -92,7 +91,6 @@ MIN_SENTENCE_STEMS = 4
 FINAL_REPEATED_SENTENCE_SHARE = 0.4
 # Entre sous-parties, qui puisent dans les mêmes pages : une reformulation partage moins de mots
 # avec sa jumelle qu'une phrase recopiée, d'où un seuil plus bas que dans une même sous-partie
-CROSS_SUBPART_SHARE = 0.4
 MAX_QUESTION_CHARS = 300
 OUTLINE_TRIES = 3
 # ---- Format long : chaque partie du plan est divisée en sous-parties ----
@@ -106,13 +104,15 @@ MAX_BEAT_FACTS = 9
 EPISODE_SOURCES = 5
 # Deux fiches qui partagent cette part de leurs mots disent la même chose
 SAME_FACT_SHARE = 0.6
-HOOK_TRIES = 3
+# Longueur d'une étape, en mots (format court, format long)
+BEAT_WORDS = "250 à 450"
+LONG_BEAT_WORDS = "350 à 550"
+# Format long : fiches déjà données, rappelées à l'extraction de la suivante (au-delà, le prompt grossit sans gain)
+LONG_USED_FACTS = 40
 # Parties du plan, puis sous-parties de chacune (3 par défaut, réglable avec --subparts)
 PARTS = 5
 SUBPARTS = 3
 MAX_SUBPARTS = 10
-SUBPART_MIN_WORDS = 250
-SUBPART_MAX_WORDS = 500
 SUBPART_ROUNDS = 3
 # Deux questions qui partagent cette part de leurs mots demandent la même chose
 SAME_QUESTION_SHARE = 0.6
@@ -125,20 +125,12 @@ SUBPART_PAGES = 6
 SHARED_PAGE_CHARS = 1500
 MIN_SUBPART_PAGES = 2
 # Termes que la passe de définitions ajoute au plus, et mots d'une définition
-MAX_DEFINITIONS = 12
-MAX_DEFINITION_WORDS = 35
 # Recherche élargie : pages sur le sujet, puis sur les sujets voisins qu'elles citent
 LONG_TOPIC_SOURCES = 6
 MAX_RELATED_SUBJECTS = 8
-RELATED_PAGES = 4
-EXPAND_TRIES = 2
 # Une sous-partie à qui le retrait des redites enlève cette part de ses mots ne se tient plus :
 # elle est réécrite d'un bloc, un complément collé à la suite ne réparerait pas les trous
-MIN_PARAGRAPH_WORDS = 60  # en dessous, un paragraphe est un fragment
-MAX_CUT_SHARE = 0.25
-REWRITE_TRIES = 2
 # Résumé des parties précédentes : le texte entier ne tiendrait plus dans le contexte
-MAX_COVERED_CHARS = 6000
 # Composition du sujet, donnée au plan et à son contrôle
 MAX_SCOPE_CHARS = 5000
 SCOPE_WORDS = "composition plan structure sommaire contenu partie chapitres questions"
@@ -861,18 +853,6 @@ def proper_nouns(text: str) -> set[str]:
             names.add(" ".join(current))
     return names
 
-def repeated_names(text: str, previous_texts: list[str], subject: str) -> list[str]:
-    """Noms des sections précédentes réutilisés ici, hors mots du sujet et du plan."""
-    subject_words = {w.lower() for w in WORD_PATTERN.findall(subject)}
-    seen = set().union(*(proper_nouns(t) for t in previous_texts))
-    return sorted(
-        name for name in seen
-        if not set(name.lower().split()) <= subject_words and re.search(rf"\b{re.escape(name)}\b", text)
-    )
-
-
-# Pas de coupure après une initiale seule (« George R. R. Martin »)
-# ni après une abréviation qui précède la suite de la phrase (« 300 av. J.-C. », « M. Dupont »)
 ABBREVIATIONS = ("av", "apr", "env", "Mme", "Mlle", "Dr", "Pr", "St", "Ste", "vol", "fig", "ch", "cf", "p")
 SENTENCE_END = re.compile(r"(?<=[.!?…])(?<!\b[A-ZÀ-ÖØ-Þ]\.)" + "".join(rf"(?<!\b{a}\.)" for a in ABBREVIATIONS) + r"\s+")
 
@@ -978,82 +958,6 @@ def remove_repeated_passages(sections: list[str], L: dict) -> list[str]:
     return result
 
 
-def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str, own_points: str = "", other_points: str = "", earlier: str = "", rules: str = "", define: bool = True) -> str:
-    """`earlier` : résumé de ce qui précède `previous_texts`, quand tout redonner prendrait trop de place."""
-    # Le texte entier : un résumé ne dit pas quels termes ont déjà été expliqués
-    already_covered = ""
-    if previous_texts or earlier:
-        covered = "\n\n".join(filter(None, [earlier, *previous_texts]))
-        already_covered = L["prompts"]["already_covered_label"].format(text=covered)
-
-    # Sans ce partage, chaque partie reprend les notions de base depuis le début
-    scope = "\n".join(
-        L["prompts"][label].format(points=points)
-        for label, points in (("own_points_label", own_points), ("other_points_label", other_points))
-        if points and label in L["prompts"]
-    )
-    # Ce que l'auteur du plan demande de ne pas faire : respecté, sans devenir un fait ni une phrase du texte
-    if rules and "writing_rules_label" in L["prompts"]:
-        scope = "\n".join(filter(None, [scope, L["prompts"]["writing_rules_label"].format(rules=rules)]))
-
-    # Format long : les définitions viennent d'une passe sur le texte entier (add_definitions), une par terme
-    if not define and "no_definitions" in L["prompts"]:
-        scope = "\n".join(filter(None, [scope, L["prompts"]["no_definitions"]]))
-
-    base_prompt_kwargs = dict(
-        terms=L["prompts"]["terms_rule"] if define else L["prompts"]["terms_rule_none"],
-        topic=topic,
-        section=section,
-        goal=goal,
-        already_covered=already_covered,
-        other_sections=", ".join(other_sections),
-        scope=scope,
-        style=L["target_style"] if define else L["target_style_no_terms"]
-    )
-
-    prompt = L["prompts"]["section_generation"].format(**base_prompt_kwargs)
-    raw = call_llm(prompt, system_prompt, temperature=0.4, max_tokens=1600)
-    content = extract_tag(raw, "P") or clean_text(raw)
-
-    # Une seule réécriture si trop de noms reviennent ; on garde la meilleure version
-    subject = " ".join([topic, section, *other_sections])
-    repeated = repeated_names(content, previous_texts, subject)
-    if len(repeated) <= MAX_REPEATED_NAMES:
-        log.debug(L["log_messages"]["log_verify_ok"].format(section=section))
-        return content
-
-    violations_str = ", ".join(repeated)
-    log.debug(L["log_messages"]["log_verify_fail"].format(section=section, violations=violations_str))
-    regen_prompt = L["prompts"]["section_regenerate"].format(**base_prompt_kwargs, violations=violations_str)
-    raw = call_llm(regen_prompt, system_prompt, temperature=0.6, max_tokens=1600)
-    rewritten = extract_tag(raw, "P") or clean_text(raw)
-
-    if len(repeated_names(rewritten, previous_texts, subject)) < len(repeated):
-        return rewritten
-    return content
-
-
-def long_style(label: str, L: dict) -> str:
-    """Le format long ne définit rien dans ses textes : add_definitions le fait une fois, sur le texte entier."""
-    return L["target_style_no_terms"] if label.startswith("long") and "target_style_no_terms" in L else L["target_style"]
-
-
-def generate_intro(topic: str, outline: list[str], body: list[str], L: dict, system_prompt: str, label: str = "intro_generation") -> str:
-    # En liste numérotée avec son nombre : sinon le modèle annonce « quatre étapes » et en oublie une sur cinq
-    outline_str = "\n".join(f"{i}. {q}" for i, q in enumerate(outline, 1)) if label.startswith("long") else ", ".join(outline)
-    prompt = L["prompts"][label].format(
-        topic=topic,
-        count=len(outline),
-        outline_str=outline_str,
-        script="\n\n".join(body),
-        style=long_style(label, L)
-    )
-
-    raw = call_llm(prompt, system_prompt, temperature=0.8)
-    content = extract_tag(raw, "I")
-    return content if content else clean_text(raw)
-
-# Nombres écrits en chiffres, avec leurs séparateurs : « 2 000 », « 37,6 », « 1.5 »
 NUMBER = re.compile(r"\d+(?:(?:[.,]|\s(?=\d{3}(?!\d)))\d+)*")
 
 def numbers(text: str) -> set[str]:
@@ -1098,21 +1002,6 @@ def strip_figures(sentence: str, unknown: set[str], known: set[str], L: dict) ->
         return ""
     return new
 
-
-def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, system_prompt: str, label: str = "conclusion_generation") -> str:
-    all_ideas = "\n".join(f"- {s['ideas']}" for s in processed_sections if s.get('ideas'))
-    all_keywords = "\n".join(f"- {kw}" for s in processed_sections for kw in s.get('keywords', '').splitlines() if kw.strip())
-    key_points = f"Idées couvertes :\n{all_ideas}\n\nTermes déjà utilisés (ne pas répéter) :\n{all_keywords}"
-
-    prompt = L["prompts"][label].format(
-        topic=topic,
-        key_points=key_points,
-        style=long_style(label, L)
-    )
-
-    raw = call_llm(prompt, system_prompt, temperature=0.3)
-    content = extract_tag(raw, "C")
-    return content if content else clean_text(raw)
 
 # ---------------------------
 # 🔎 Fact check
@@ -1277,50 +1166,6 @@ def repeats_neighbour(rewritten: str, doubt: dict) -> bool:
         if len(stems) >= MIN_SENTENCE_STEMS and other and len(stems & other) / len(stems) >= NEIGHBOUR_SHARE:
             return True
     return False
-
-
-def already_explained(content: str, mention: re.Match) -> bool:
-    """Le texte explique déjà le terme à cet endroit : apposition (« la génération procédurale, une technique qui… »),
-    « est un… », ou une phrase suivante qui commence par « C'est… »."""
-    after = content[mention.end():mention.end() + 220]
-    return bool(re.match(r"[^.!?]{0,8}(?:,|\()\s*(?:une?|des|les|ces|cette|ce|l[ae]|l')\s", after, re.IGNORECASE)
-                or re.match(r"\s+(?:est|sont|désigne|signifie)\s+(?:une?|des|les|l[ae]|l')", after, re.IGNORECASE)
-                or re.search(r"[.!?]\s+(?:C'est|Ce sont|Il s'agit|Cela désigne)\b", after[:220]))
-
-
-def add_definitions(content: str, L: dict) -> tuple[str, int]:
-    """Texte avec la définition de ses termes techniques, une seule fois, après la phrase qui les cite en
-    premier. Le modèle ne fait que la liste des termes et leurs définitions : le texte n'est jamais réécrit."""
-    if "definitions" not in L["prompts"]:
-        return content, 0
-    try:
-        raw = call_llm(L["prompts"]["definitions"].format(text=content, count=MAX_DEFINITIONS), temperature=0.2, max_tokens=1500)
-    except GenerationError:
-        return content, 0
-    inserts: dict[int, str] = {}
-    for item in extract_tag_list(raw, "D"):
-        term, _, definition = (part.strip() for part in item.partition("|"))
-        definition = definition.rstrip()
-        # Une définition générale : sans chiffre, courte, et qui ne dit pas autre chose que le sens du terme
-        if not term or not definition or re.search(r"\d", definition) or len(definition.split()) > MAX_DEFINITION_WORDS:
-            continue
-        # Un nom propre (« Radiant AI ») ou un système de l'épisode ne se définit pas de mémoire ; les sigles (HUD) oui
-        if term[0].isupper() and not term.isupper():
-            continue
-        # La définition nomme le terme : sans cela (« C'est… »), elle tombe à côté de lui
-        if term.lower()[:max(4, len(term) - 3)] not in definition.lower():
-            continue
-        found = re.search(rf"(?<!\w){re.escape(term)}(?!\w)", content, re.IGNORECASE)
-        if not found or already_explained(content, found):
-            continue
-        end = re.compile(r"[.!?…](?=\s|$)").search(content, found.end())
-        position = end.end() if end else len(content)
-        # Plusieurs termes dans la même phrase : leurs définitions se suivent
-        inserts[position] = f"{inserts[position]} {definition}" if position in inserts else f" {definition}"
-    # Du dernier au premier : les positions des précédents ne bougent pas
-    for position in sorted(inserts, reverse=True):
-        content = content[:position] + inserts[position] + content[position:]
-    return content, len(inserts)
 
 
 def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
@@ -1509,19 +1354,32 @@ def document_beat(topic: str, beat: tuple[str, str], used: list[str], web_data: 
 
 
 def generate_beat(topic: str, central: str, beat: str, facts: list[str], position: tuple[int, int], previous: str,
-                  upcoming: str, opening: str, L: dict, system_prompt: str) -> str:
+                  upcoming: str, opening: str, L: dict, system_prompt: str, rules: str = "", words: str = BEAT_WORDS) -> str:
     """Une étape du récit, écrite à partir de ses seules fiches. `previous` : ce qui vient d'être dit,
     `upcoming` : l'étape suivante, `opening` : l'accroche que l'introduction racontera."""
     number, total = position
     prompt = L["prompts"]["beat_generation"].format(
-        topic=topic, central=central, beat=beat, number=number, total=total,
+        topic=topic, central=central, beat=beat, number=number, total=total, words=words,
         facts="\n".join(f"- {f}" for f in facts),
         previous=(L["prompts"]["beat_previous"].format(text=previous) if previous
                   else L["prompts"]["beat_first"].format(hook=opening) if opening else L["prompts"]["beat_start"]),
-        upcoming=L["prompts"]["beat_upcoming"].format(question=upcoming) if upcoming else L["prompts"]["beat_last"],
+        upcoming="\n".join(filter(None, [
+            L["prompts"]["beat_upcoming"].format(question=upcoming) if upcoming else L["prompts"]["beat_last"],
+            L["prompts"]["writing_rules_label"].format(rules=rules) if rules else ""])),
         style=L["target_style"])
     raw = call_llm(prompt, system_prompt, temperature=0.7, max_tokens=1600)
     return clean_text(extract_tag(raw, "P") or raw)
+
+
+def choose_hook(topic: str, central: str, candidates: list[str], L: dict) -> str:
+    """La fiche la plus marquante et la plus proche du sujet parmi les premières de chaque étape, ou « » si le modèle n'en choisit pas."""
+    candidates = candidates[:20]
+    if not candidates:
+        return ""
+    listing = "\n".join(f"{i}. {c}" for i, c in enumerate(candidates, 1))
+    raw = call_llm(L["prompts"]["hook_choice"].format(topic=topic, central=central, cards=listing), temperature=0.2, max_tokens=200)
+    found = re.search(r"\[H\]\s*(\d+)", raw)
+    return candidates[int(found[1]) - 1] if found and 1 <= int(found[1]) <= len(candidates) else ""
 
 
 def generate_cold_open(topic: str, central: str, hook: str, body: list[str], L: dict, system_prompt: str) -> str:
@@ -1938,113 +1796,6 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
     return documented
 
 
-def trim_words(text: str, limit: int = SUBPART_MAX_WORDS) -> str:
-    """Retire les dernières phrases d'un texte trop long."""
-    paragraphs, used = [], 0
-    for paragraph in text.split("\n\n"):
-        kept = []
-        for sentence in SENTENCE_END.split(paragraph.strip()):
-            if used + word_count(sentence) > limit:
-                break
-            kept.append(sentence)
-            used += word_count(sentence)
-        else:
-            paragraphs.append(" ".join(kept))
-            continue
-        paragraphs.append(" ".join(kept))
-        break
-    return "\n\n".join(p for p in paragraphs if p)
-
-
-def merge_paragraphs(text: str, minimum: int = MIN_PARAGRAPH_WORDS) -> str:
-    """Un paragraphe trop court est joint au suivant : les retraits de redites en laissent de tout petits."""
-    blocks: list[str] = []
-    for paragraph in (p.strip() for p in text.split("\n\n") if p.strip()):
-        if blocks and word_count(blocks[-1]) < minimum:
-            blocks[-1] = f"{blocks[-1]} {paragraph}"
-        else:
-            blocks.append(paragraph)
-    if len(blocks) > 1 and word_count(blocks[-1]) < minimum:
-        # Le dernier bloc d'abord retiré : « blocks[-2] = … blocks.pop() » viserait, une fois la liste
-        # raccourcie, le bloc d'avant (doublon et perte de paragraphe), ou n'existerait plus à deux blocs
-        last = blocks.pop()
-        blocks[-1] = f"{blocks[-1]} {last}"
-    return "\n\n".join(blocks)
-
-
-def is_choppy(text: str) -> bool:
-    paragraphs = [p for p in text.split("\n\n") if p.strip()]
-    return len(paragraphs) >= 3 and word_count(text) / len(paragraphs) < MIN_PARAGRAPH_WORDS
-
-
-def smooth_subpart(text: str, section: str, L: dict, system_prompt: str) -> str:
-    """Les retraits de redites et les compléments laissent parfois des paragraphes d'une phrase, des
-    renvois sans objet (« la seconde est… ») : le modèle relie le texte sans y ajouter un fait."""
-    if not is_choppy(text):
-        return merge_paragraphs(text)
-    log.info(L["log_messages"]["smoothing_subpart"].format(section=section))
-    try:
-        raw = call_llm(L["prompts"]["subpart_smooth"].format(section=section, text=text, style=L["target_style"]),
-                       system_prompt, temperature=0.3, max_tokens=1600)
-    except GenerationError:
-        return merge_paragraphs(text)
-    new = clean_text(extract_tag(raw, "P") or "")
-    # Rien de nouveau (aucun nombre), rien de perdu (la longueur reste), et plus de fragments
-    if (not new or numbers(new) - numbers(text) or word_count(new) < word_count(text) * 0.8
-            or word_count(new) > word_count(text) * 1.15 or is_choppy(new)):
-        return merge_paragraphs(text)
-    return new
-
-
-def too_cut(before: str, after: str) -> bool:
-    return word_count(after) < word_count(before) * (1 - MAX_CUT_SHARE)
-
-
-def dedup_subpart(text: str, section: str, previous_texts: list[str], L: dict, system_prompt: str) -> str:
-    """Retire les redites. Un texte trop amputé est réécrit ; si les réécritures le sont aussi,
-    on garde la dernière entière : une redite gêne moins qu'un texte décousu."""
-    back_reference = dedup_reference(L)
-    kept = drop_repeated_sentences(text, previous_texts, CROSS_SUBPART_SHARE, back_reference)
-    for _ in range(REWRITE_TRIES):
-        if not too_cut(text, kept):
-            return kept
-        log.info(L["log_messages"]["rewriting_subpart"].format(section=section))
-        removed = [s for p in text.split("\n\n") for s in SENTENCE_END.split(p.strip()) if s not in kept]
-        prompt = L["prompts"]["subpart_rewrite"].format(
-            section=section, text=kept, removed="\n".join(f"- {s}" for s in removed), style=L["target_style"])
-        raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=1600)
-        rewritten = clean_text(extract_tag(raw, "P") or raw)
-        if not rewritten:
-            break
-        text = rewritten
-        kept = drop_repeated_sentences(text, previous_texts, CROSS_SUBPART_SHARE, back_reference)
-    return text if too_cut(text, kept) else kept
-
-
-def expand_subpart(text: str, section: str, previous_texts: list[str], L: dict, system_prompt: str) -> str:
-    """Complète une sous-partie trop courte avec des faits pas encore dits."""
-    for _ in range(EXPAND_TRIES):
-        if word_count(text) >= SUBPART_MIN_WORDS:
-            break
-        prompt = L["prompts"]["subpart_expand"].format(
-            section=section, text=text, missing=SUBPART_MIN_WORDS - word_count(text) + 50, style=L["target_style"])
-        raw = call_llm(prompt, system_prompt, temperature=0.4, max_tokens=1200)
-        more = clean_text(extract_tag(raw, "P") or raw)
-        more = drop_repeated_sentences(more, [*previous_texts, text], CROSS_SUBPART_SHARE, dedup_reference(L))
-        if not more:
-            break
-        text = f"{text}\n\n{more}"
-    return text
-
-
-def generate_transition(previous: str, question: str, part: str, L: dict) -> str:
-    """Quelques mots qui mènent à la suite. `part` : la question de la nouvelle partie, s'il y en a une."""
-    prompt = L["prompts"]["part_transition" if part else "subpart_transition"].format(
-        previous=previous.split("\n\n")[-1], question=question, part=part)
-    raw = call_llm(prompt, temperature=0.5, max_tokens=300)
-    return drop_unsupported_figures(clean_text(extract_tag(raw, "T") or ""), [previous, question, part], L)
-
-
 def log_duration(step: str, since: float, L: dict) -> float:
     """Écrit la durée d'une étape et rend l'heure où la suivante commence."""
     now_ = time.monotonic()
@@ -2125,68 +1876,57 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     if cache_hits:
         log.info(msgs["cache_used"].format(count=sum(cache_hits.values())))
 
-    written: list[str] = []
-    summaries: list[dict] = []
-    part_ideas: list[tuple[str, list[str]]] = []  # les idées de chaque partie, sous sa question
-    body: list[str] = []
-    done, total = 0, len(taken)
+    # Les fiches de toutes les sous-parties d'abord : l'accroche de l'épisode est la plus marquante d'entre elles,
+    # et chaque fiche n'est donnée qu'à une seule sous-partie
+    log.info(msgs["generating_content"])
+    system_cards = system_date
+    cards: list[tuple[str, str, list[str], int, str]] = []   # (partie, question, fiches, numéro de partie, consignes de l'auteur)
+    used: list[str] = []
     for part_number, (part_question, role, subparts) in enumerate(plan):
-        earlier = "\n".join(s["ideas"] for s in summaries)[-MAX_COVERED_CHARS:]
-        texts: list[str] = []
-        asked: list[str] = []  # la question de chaque texte gardé
-        prompts: list[str] = []  # et le prompt système, avec sa documentation
-        for i, (section, own_points, data) in enumerate(subparts):
-            done += 1
-            log.info(msgs["generating_section"].format(i=done, total=total, section=section))
-            section_prompt = system_date + L["prompts"]["system_data"].format(context=data)
-            others = [q for q, _, _ in subparts if q != section]
-            other_points = ", ".join(p for j, (_, p, _) in enumerate(subparts) if j != i and p)
-            text = generate_section(topic, section, role["goal"], texts, others, L, section_prompt,
-                                    own_points, other_points, earlier, role.get("rules", ""), define=False)
-            previous = written + texts
-            text = dedup_subpart(text, section, previous, L, section_prompt)
-            text = trim_words(expand_subpart(text, section, previous, L, section_prompt))
-            if not text:
+        for section, own_points, data in subparts:
+            facts = extract_facts(topic, section, data, used[-LONG_USED_FACTS:], L, system_cards)
+            if len(facts) < MIN_BEAT_FACTS and not (not cards and facts):
+                log.warning(msgs["skipping_section"].format(section=section))
                 continue
-            if word_count(text) < SUBPART_MIN_WORDS:
-                log.warning(msgs["short_subpart"].format(section=section, words=word_count(text)))
-            texts.append(text)
-            asked.append(section)
-            prompts.append(section_prompt)
-        if not texts:
+            used += facts
+            cards.append((part_question, section, facts, part_number, role.get("rules", "")))
+    if not cards:
+        raise GenerationError("Aucune fiche de faits : génération arrêtée")
+    hook = choose_hook(topic, central or topic, [facts[0] for _, _, facts, _, _ in cards], L)
+    for i, (part_question, section, facts, part_number, rules) in enumerate(cards):
+        if hook and facts[0] == hook:
+            cards[i] = (part_question, section, facts[1:] or facts, part_number, rules)
+    started = log_duration("time_plan", started, L)
+
+    body: list[str] = []
+    ideas: list[dict] = []
+    part_ideas: dict[str, list[str]] = {}
+    for done, (part_question, section, facts, part_number, rules) in enumerate(cards, 1):
+        log.info(msgs["generating_section"].format(i=done, total=len(cards), section=section))
+        upcoming = cards[done][1] if done < len(cards) else ""
+        # Au début d'une grande partie, le récit annonce son enjeu plutôt qu'une simple suite
+        if done < len(cards) and cards[done][3] != part_number:
+            upcoming = f"{cards[done][0]} {upcoming}"
+        previous = body[-1].split("\n\n")[-1] if body else ""
+        text = generate_beat(topic, central or topic, section, facts, (done, len(cards)), previous, upcoming, hook, L, system_date, rules, LONG_BEAT_WORDS)
+        text = drop_repeated_sentences(text, body, back_reference=dedup_reference(L))
+        if not text:
             continue
-
-        # La relecture ne doit pas faire repasser une sous-partie sous la longueur demandée
-        reviewed = remove_repeated_passages(texts, L)
-        texts = [new if word_count(new) >= min(SUBPART_MIN_WORDS, word_count(old)) and not too_cut(old, new) else old
-                 for old, new in zip(texts, reviewed)]
-
-        texts = [smooth_subpart(text, section, L, prompt) for text, section, prompt in zip(texts, asked, prompts)]
-
-        # Les transitions viennent après les retraits de redites, qui les prendraient pour telles
-        for i, text in enumerate(texts):
-            if written or i:
-                new_part = part_question if not i else ""
-                link = generate_transition((written + texts[:i])[-1], asked[i], new_part, L)
-                if link:
-                    body.append(link)
-            body.append(text)
-            summaries.append(resume_section(text, L))
-        written += texts
-        part_ideas.append((part_question, [s["ideas"] for s in summaries[-len(texts):]]))
+        body.append(text)
+        idea = resume_section(text, L)
+        ideas.append(idea)
+        part_ideas.setdefault(part_question, []).append(idea["ideas"])
 
     log.info(msgs["generating_intro"])
     # Les idées sont données par partie : en vrac, le modèle prête à une partie ce qu'une autre a dit
-    ideas = [f"« {question} »\n" + "\n".join(texts) for question, texts in part_ideas]
-    plan_questions = [question for question, _, _ in plan]
-    subject = f"{topic}\n{central}" if central else topic
-    # Sans la documentation : elle fournit à l'introduction et à la conclusion des faits que l'épisode n'a pas dits
-    intro = generate_intro(subject, plan_questions, ideas, L, system_date, "long_intro_generation")
-    intro = drop_unsupported_figures(intro, written, L)
+    summary = [f"« {question} »\n" + "\n".join(texts) for question, texts in part_ideas.items()]
+    intro = generate_cold_open(topic, central or topic, hook, summary, L, system_date)
+    intro = drop_unsupported_figures(intro, [*body, hook], L)
 
     log.info(msgs["generating_conclusion"])
-    conclusion = generate_conclusion(subject, summaries, L, system_date, "long_conclusion_generation")
-    conclusion = drop_repeats_keeping_some(conclusion, [intro, *written], dedup_reference(L))
+    conclusion = generate_closing(topic, central or topic, ideas, L, system_date)
+    conclusion = drop_repeats_keeping_some(conclusion, [intro, *body], dedup_reference(L))
+    intro = drop_repeats_keeping_some(intro, body, dedup_reference(L))
 
     log_duration("time_writing", started, L)
     log.info(msgs["content_length"].format(words=word_count("\n\n".join([intro, *body, conclusion]))))
@@ -2414,9 +2154,6 @@ def create_podcast(
             log.info(msgs.get("checking_figures", "Checking facts..."))
             # Des centaines de phrases au format long : le contrôle n'y explique que ses refus
             label = "figure_check_brief" if length == "long" else "figure_check"
-            if length == "long":
-                content, defined = add_definitions(content, L)
-                log.info(msgs["definitions_added"].format(count=defined))
             content, changes = fix_figures(content, check_figures(content, sources, L, label), sources, L)
             # Après les corrections, qui lisent aussi des sources étrangères
             content = translate_foreign(content, L)
