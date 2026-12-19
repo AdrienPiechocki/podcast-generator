@@ -6,11 +6,14 @@ Automatic technical podcast generator in French and English. The script picks a 
 
 ## How it works
 
-1. **Topic generation** — a topic is picked randomly from a pool of topics, then AI generates titles and picks one that web pages confirm (the theme name is used if none is). Titles you type are not checked.
-2. **Outline** — the LLM generates a plan with 4 to 6 distinct sections
-3. **Writing** — the model is given the most relevant passages of a few web articles, searched separately for each thing a section compares, each dated when the page says when it was published (Wikipedia takes over when the search engines return nothing; if the title itself gets no source at all, generation stops rather than outlining blind); when the title contains a proper noun, pages that mention none of them are discarded; when the documentation of a section does not answer its question, it is searched again, then another question is asked, and the section is skipped only if that fails too (the first one is always kept); sections are written one after the other, then the intro (from their text; its sentences quoting a number the sections do not contain are removed) and the conclusion; the outline assigns each section the points only it explains, each section is aware of what was already covered, and sentences that repeat an earlier one almost word for word are removed (unless the next sentence refers back to them)
-4. **Text-to-speech** — the script is converted to `.wav` by `edge-tts` using one of the available voices for the selected language
-5. **Output** — the raw text is always saved to `podcast_text.txt`, audio to `podcast.wav`
+1. **Topic generation** — a topic is picked randomly from a pool of topics, then AI generates titles, each with a different narrative angle (a surprising story, a problem and how it was solved, a belief the facts contradict, a controversy…), and picks one that web pages confirm (the theme name is used if none is). Titles you type are not checked.
+2. **Thread** (short format) — from the web pages found for the title, the model chooses the *thread* of the episode like an editor-in-chief: a central question that makes people curious, a hook (the most concrete and surprising fact of the sources, kept only if its figures are in them) and about five steps, each raising the question the next one answers. A step that strays from the title is discarded.
+3. **Fact cards** — each step is searched separately (Wikipedia takes over when the search engines return nothing; if the title itself gets no source at all, generation stops rather than writing blind). The model extracts self-contained fact cards from the pages; a card containing a number the pages do not contain is dropped, as is a card that repeats one already given to an earlier step. A step with fewer than three cards is searched again, then skipped (the first one is always kept).
+4. **Writing** — each step is written from its fact cards alone, as a story told by one radio narrator (varied rhythm, concrete, no imagined scene), knowing the end of the previous step and the question of the next one, so that the episode flows instead of reading as a list of sections. The introduction is written last and opens on the hook, without a greeting or a list of the parts, then asks the central question; the conclusion answers it. Sentences that repeat an earlier one almost word for word are removed, then the facts are checked against the sources (see `podcast_a_verifier.txt`).
+5. **Text-to-speech** — the script is converted to `.wav` by `edge-tts` using one of the available voices for the selected language
+6. **Output** — the raw text is always saved to `podcast_text.txt`, audio to `podcast.wav`
+
+The long format keeps its own planning (see below) and shares the narrator style.
 
 ---
 

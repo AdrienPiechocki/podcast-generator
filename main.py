@@ -97,6 +97,16 @@ MAX_QUESTION_CHARS = 300
 OUTLINE_TRIES = 3
 # ---- Format long : chaque partie du plan est divisée en sous-parties ----
 FORMATS = {"short": "short", "court": "short", "long": "long"}
+
+# Format court : un fil narratif (une question, une accroche, des étapes), chaque étape écrite
+# à partir de fiches de faits tirées des sources, sans rien d'autre
+EPISODE_BEATS = 5
+MIN_BEAT_FACTS = 3
+MAX_BEAT_FACTS = 9
+EPISODE_SOURCES = 5
+# Deux fiches qui partagent cette part de leurs mots disent la même chose
+SAME_FACT_SHARE = 0.6
+HOOK_TRIES = 3
 # Parties du plan, puis sous-parties de chacune (3 par défaut, réglable avec --subparts)
 PARTS = 5
 SUBPARTS = 3
@@ -862,7 +872,9 @@ def repeated_names(text: str, previous_texts: list[str], subject: str) -> list[s
 
 
 # Pas de coupure après une initiale seule (« George R. R. Martin »)
-SENTENCE_END = re.compile(r"(?<=[.!?…])(?<!\b[A-ZÀ-ÖØ-Þ]\.)\s+")
+# ni après une abréviation qui précède la suite de la phrase (« 300 av. J.-C. », « M. Dupont »)
+ABBREVIATIONS = ("av", "apr", "env", "Mme", "Mlle", "Dr", "Pr", "St", "Ste", "vol", "fig", "ch", "cf", "p")
+SENTENCE_END = re.compile(r"(?<=[.!?…])(?<!\b[A-ZÀ-ÖØ-Þ]\.)" + "".join(rf"(?<!\b{a}\.)" for a in ABBREVIATIONS) + r"\s+")
 
 def sentence_stems(sentence: str) -> set[str]:
     """Débuts des mots de 4 lettres et plus, sans accents."""
@@ -1114,10 +1126,6 @@ MAX_NEW_WORDS = 0.5
 MAX_NEW_STEMS = 5
 # Une correction dont cette part des mots est déjà dans la phrase voisine la redit
 NEIGHBOUR_SHARE = 0.6
-# Une partie sans documentation reçoit d'autres questions avant d'être abandonnée
-REPLACEMENT_TRIES = 2
-# Faits que la documentation doit apporter à une question : compter est plus stable qu'un oui ou non
-MIN_SECTION_FACTS = 3
 # Documentation cumulée donnée au modèle : au-delà, elle ne tient plus dans son contexte
 MAX_CONTEXT_CHARS = 16000
 FACT_MIN_WORDS = 5
@@ -1126,16 +1134,6 @@ CHECKABLE = re.compile(
     r"\d|(?<=[\w,;:’'()«] )[A-ZÀ-ÖØ-Þ][\wÀ-ÿ'’-]+"
     r"|\b(?:deux|trois|quatre|cinq|dix|douze|vingt|cent|mille) fois\b|\b(?:tiers|quart|moitié|double|triple)\b"
     r"|\b(?:two|three|four|five|ten|twelve|twenty|hundred|thousand)(?:fold| times)\b|\b(?:third|quarter|half|twice)\b")
-
-def section_is_documented(question: str, context: str, L: dict) -> bool:
-    """La documentation répond-elle à la question ? Sinon le modèle comble le vide en inventant."""
-    if "section_check" not in L["prompts"]:
-        return True
-    answer = call_llm(L["prompts"]["section_check"].format(question=question, context=context), temperature=0, max_tokens=500)
-    facts = extract_tag_list(answer, "F")
-    log.debug(f"Partie documentée ? {question} → {len(facts)} faits : {facts}")
-    return len(facts) >= MIN_SECTION_FACTS
-
 
 def merge_pages(*contexts: str) -> str:
     """Réunit des documentations sans répéter un passage, dans la limite du contexte du modèle."""
@@ -1146,43 +1144,6 @@ def merge_pages(*contexts: str) -> str:
             kept.append(page + "\n")
             used += len(page)
     return "\n".join(kept)
-
-
-def document_section(topic: str, part: tuple[str, str, str], role: dict, others: list[str], gathered: list[str], web_data: str, wiki_lang: str, L: dict, required: bool = False) -> Optional[tuple[str, str, str]]:
-    """(question, notions, documentation) d'une partie, ou None si rien ne la documente.
-    Avant d'abandonner : une seconde recherche, puis d'autres questions tirées de ce qui a été trouvé."""
-    question, query, points = part
-    subject = " ".join(sorted(proper_nouns(topic))) or topic.split(':')[0].strip()
-    search = dict(default=web_data, wiki_lang=wiki_lang, topic=topic)
-    data = get_section_context(query, fallback=f"{subject} {role['search']}", question=question, **search)
-    if required or section_is_documented(question, data, L):
-        return question, points, data
-
-    # Les moteurs ne rendent pas deux fois les mêmes pages : une autre formulation en trouve d'autres
-    more = get_web_context(f"{subject} {role['search']}", default="", focus=question, wiki_lang=wiki_lang, topic=topic)
-    if more:
-        data = merge_pages(more, data)
-        if section_is_documented(question, data, L):
-            return question, points, data
-
-    if "section_replacement" not in L["prompts"]:
-        return None
-    rejected = [question]
-    for _ in range(REPLACEMENT_TRIES):
-        available = merge_pages(data, *gathered, web_data)
-        prompt = L["prompts"]["section_replacement"].format(
-            topic=topic, goal=role["goal"], others="\n".join(f"- {q}" for q in others),
-            rejected="\n".join(f"- {q}" for q in rejected), context=available)
-        proposed = parse_outline(call_llm(prompt, temperature=0.3, max_tokens=300), topic)[:1]
-        if not proposed:
-            continue
-        question, query, points = proposed[0]
-        data = merge_pages(get_section_context(query, fallback=f"{subject} {role['search']}", question=question, **{**search, "default": ""}), available)
-        if question_on_topic(question, topic, L) and section_is_documented(question, data, L):
-            log.info(L["log_messages"]["replacing_section"].format(section=question))
-            return question, points, data
-        rejected.append(question)
-    return None
 
 
 def source_windows(sources: str) -> list[str]:
@@ -1453,6 +1414,130 @@ def figures_report(changes: list[tuple[str, str, Optional[str]]], L: dict) -> st
 # ---------------------------
 # 🧠 Main pipeline
 # ---------------------------
+# ---------------------------
+# 🎬 Format court : fil narratif et fiches de faits
+# ---------------------------
+def parse_beats(raw: str, topic: str) -> list[tuple[str, str]]:
+    """Les étapes de l'épisode : (question, mots-clés de recherche)."""
+    beats: list[tuple[str, str]] = []
+    for line in extract_tag_list(raw, "B"):
+        line = re.sub(r"</?\w+>|\[/?\w*[>\]]?|\*", "", line).strip()
+        question, query = (part.strip() for part in [*line.split("|", 1), ""][:2])
+        question = re.sub(r"^\s*(?:\d+[\).]|[-–•])\s*", "", question)
+        if len(question) > MAX_QUESTION_CHARS:
+            question = question[:MAX_QUESTION_CHARS].rsplit(" ", 1)[0]
+        if len(question) >= 15 and not same_question(question, [q for q, _ in beats]):
+            beats.append((question, query[:200] or f"{topic} {question}"))
+    return beats
+
+
+def supported(fact: str, documentation: str) -> bool:
+    """Un nombre que la documentation ne contient pas est inventé : la fiche est écartée."""
+    return numbers(fact) <= numbers(documentation)
+
+
+def generate_angle(topic: str, web_data: str, L: dict, system_prompt: str) -> tuple[str, str, list[tuple[str, str]]]:
+    """(question centrale, fait d'accroche, étapes). Le fil de l'épisode, choisi d'après ce que disent les sources."""
+    prompt = L["prompts"]["angle_generation"].format(topic=topic, context=web_data, beats=EPISODE_BEATS)
+    fallback = L["fallback"]["outline"]
+    best: tuple[str, str, list] = ("", "", [])
+    for attempt in range(1, OUTLINE_TRIES + 1):
+        raw = call_llm(prompt, system_prompt, temperature=0.6, max_tokens=1200)
+        question = clean_text(extract_tag(raw, "Q") or "")
+        hook = clean_text(extract_tag(raw, "H") or "")
+        beats = parse_beats(raw, topic)
+        # Une accroche dont un chiffre ne vient pas des sources ne sert à rien : elle ouvrirait l'épisode sur une erreur
+        if hook and not supported(hook, web_data):
+            log.warning(f"Accroche écartée, un nombre n'est pas dans les sources : {hook}")
+            hook = ""
+        kept = []
+        for q, query in beats[:EPISODE_BEATS]:
+            if question_on_topic(q, topic, L):
+                kept.append((q, query))
+            else:
+                log.warning(f"Question hors sujet, écartée : {q}")
+        if len(kept) > len(best[2]) or (len(kept) == len(best[2]) and hook and not best[1]):
+            best = (question, hook, kept)
+        if len(kept) >= 4 and question:
+            break
+        log.warning(f"Fil de l'épisode incomplet (essai {attempt}/{OUTLINE_TRIES}) : {len(kept)} étapes")
+    question, hook, beats = best
+    if len(beats) < 3:
+        log.warning("Fil de l'épisode invalide, plan par défaut.")
+        beats = [(q, f"{topic} {q}") for q in fallback]
+    return question or topic, hook, beats
+
+
+def extract_facts(topic: str, beat: str, documentation: str, used: list[str], L: dict, system_prompt: str) -> list[str]:
+    """Fiches de faits d'une étape : des phrases autonomes tirées de la documentation, sans nombre inventé
+    et sans redite des étapes précédentes. La première fiche est la plus marquante."""
+    already = "\n".join(f"- {f}" for f in used) or "-"
+    raw = call_llm(L["prompts"]["fact_cards"].format(topic=topic, beat=beat, context=documentation, used=already, count=MAX_BEAT_FACTS),
+                   system_prompt, temperature=0.2, max_tokens=1600)
+    facts: list[str] = []
+    for card in extract_tag_list(raw, "F"):
+        card = clean_text(card).lstrip("*-• ").strip()
+        if len(card.split()) < 5:
+            continue
+        if not supported(card, documentation):
+            log.debug(f"Fiche écartée, un nombre n'est pas dans la documentation : {card}")
+            continue
+        stems = word_stems(card)
+        if any(len(stems & other) / max(1, len(stems | other)) >= SAME_FACT_SHARE for other in map(word_stems, [*used, *facts])):
+            continue
+        facts.append(card)
+    return facts[:MAX_BEAT_FACTS]
+
+
+def document_beat(topic: str, beat: tuple[str, str], used: list[str], web_data: str, wiki_lang: str, L: dict, system_prompt: str,
+                  required: bool = False) -> Optional[tuple[list[str], str]]:
+    """(fiches, documentation) d'une étape, ou None si les sources n'y répondent pas.
+    Une seconde recherche, plus large, avant d'abandonner."""
+    question, query = beat
+    subject = " ".join(sorted(proper_nouns(topic))) or topic.split(":")[0].strip()
+    search = dict(wiki_lang=wiki_lang, topic=topic)
+    data = get_section_context(query, fallback=subject, default=web_data, question=question, **search)
+    facts = extract_facts(topic, question, data, used, L, system_prompt)
+    if len(facts) < MIN_BEAT_FACTS:
+        more = get_web_context(f"{subject} {search_keywords(question)}", default="", focus=question, **search)
+        if more:
+            data = merge_pages(more, data, web_data)
+            facts = extract_facts(topic, question, data, used, L, system_prompt)
+    if len(facts) >= MIN_BEAT_FACTS or (required and facts):
+        return facts, data
+    return None
+
+
+def generate_beat(topic: str, central: str, beat: str, facts: list[str], position: tuple[int, int], previous: str,
+                  upcoming: str, opening: str, L: dict, system_prompt: str) -> str:
+    """Une étape du récit, écrite à partir de ses seules fiches. `previous` : ce qui vient d'être dit,
+    `upcoming` : l'étape suivante, `opening` : l'accroche que l'introduction racontera."""
+    number, total = position
+    prompt = L["prompts"]["beat_generation"].format(
+        topic=topic, central=central, beat=beat, number=number, total=total,
+        facts="\n".join(f"- {f}" for f in facts),
+        previous=(L["prompts"]["beat_previous"].format(text=previous) if previous
+                  else L["prompts"]["beat_first"].format(hook=opening) if opening else L["prompts"]["beat_start"]),
+        upcoming=L["prompts"]["beat_upcoming"].format(question=upcoming) if upcoming else L["prompts"]["beat_last"],
+        style=L["target_style"])
+    raw = call_llm(prompt, system_prompt, temperature=0.7, max_tokens=1600)
+    return clean_text(extract_tag(raw, "P") or raw)
+
+
+def generate_cold_open(topic: str, central: str, hook: str, body: list[str], L: dict, system_prompt: str) -> str:
+    prompt = L["prompts"]["cold_open"].format(topic=topic, central=central, hook=hook or "-",
+                                              script="\n\n".join(body), style=L["target_style"])
+    raw = call_llm(prompt, system_prompt, temperature=0.8, max_tokens=700)
+    return clean_text(extract_tag(raw, "I") or raw)
+
+
+def generate_closing(topic: str, central: str, ideas: list[dict], L: dict, system_prompt: str) -> str:
+    points = "\n".join(f"- {s['ideas']}" for s in ideas if s.get("ideas"))
+    prompt = L["prompts"]["closing"].format(topic=topic, central=central, key_points=points, style=L["target_style"])
+    raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=700)
+    return clean_text(extract_tag(raw, "C") or raw)
+
+
 def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None) -> str:
     """`sources` reçoit la documentation donnée au modèle, pour pouvoir vérifier le texte ensuite."""
     sources = [] if sources is None else sources
@@ -1461,8 +1546,9 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     locale = L.get("locale", "en_US")
     date = format_date(now, format='MMMM yyyy', locale=locale).capitalize()
     wiki_lang = locale.split("_")[0]
-    web_data = get_web_context(topic, current_date=date, fallback=seed_topic or search_keywords(topic), wiki_lang=wiki_lang, topic=topic)
-    # Sans source, le plan serait écrit à l'aveugle et tout l'épisode le suivrait
+    web_data = get_web_context(topic, current_date=date, fallback=seed_topic or search_keywords(topic), wiki_lang=wiki_lang,
+                               topic=topic, max_sources=EPISODE_SOURCES)
+    # Sans source, le fil serait écrit à l'aveugle et tout l'épisode le suivrait
     if web_data == NO_WEB_DATA:
         raise GenerationError(f"Aucune source web pour « {topic} » : génération arrêtée, relancez plus tard")
     sources.append(f"=== {topic} ===\n{web_data}")
@@ -1470,53 +1556,45 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     system_prompt = system_date + L["prompts"]["system_data"].format(context=web_data)
 
     log.info(msgs["generating_outline"])
-    outline = generate_outline(topic, L, system_prompt, seed_topic)
-    questions = [question for question, _, _ in outline]
-    log.debug(f"Outline: {questions}")
-    log.debug(f"Notions par partie : {[points for _, _, points in outline]}")
+    central, hook, beats = generate_angle(topic, web_data, L, system_prompt)
+    log.debug(f"Question centrale : {central}")
+    log.debug(f"Accroche : {hook}")
+    log.debug(f"Étapes : {beats}")
 
-    sections = []
-    processed_sections = []
-
-    # Toute la documentation d'abord : une partie sautée ne doit être annoncée nulle part
-    documented = []
-    gathered: list[str] = []
-    for i, part in enumerate(outline):
-        # L'objectif de chaque partie est fixe, quelle que soit la question posée par le modèle
-        role = L["roles"][i]
-        others = [section for section, _, _, _ in documented] + [q for q, _, _ in outline[i + 1:]]
-        # La première partie présente le sujet : l'épisode ne peut pas s'en passer
-        found = document_section(topic, part, role, others, gathered, web_data, wiki_lang, L, required=not i)
+    # Toute la documentation d'abord : une étape sautée ne doit être annoncée nulle part.
+    # L'accroche appartient à l'introduction, les étapes ne la reprennent pas
+    used: list[str] = [hook] if hook else []
+    documented: list[tuple[str, list[str]]] = []
+    for i, beat in enumerate(beats):
+        found = document_beat(topic, beat, used, web_data, wiki_lang, L, system_date + L["prompts"]["system_data"].format(context=web_data), required=not i)
         if not found:
-            log.warning(msgs["skipping_section"].format(section=part[0]))
+            log.warning(msgs["skipping_section"].format(section=beat[0]))
             continue
-        section, own_points, section_data = found
-        sources.append(f"=== {section} ===\n{section_data}")
-        gathered.append(section_data)
-        documented.append((section, own_points, role, section_data))
-    questions = [section for section, _, _, _ in documented]
+        facts, data = found
+        sources.append(f"=== {beat[0]} ===\n{data}")
+        used += facts
+        documented.append((beat[0], facts))
 
-    for i, (section, own_points, role, section_data) in enumerate(documented):
-        other_sections = [q for q in questions if q != section]
-        other_points = ", ".join(points for j, (_, points, _, _) in enumerate(documented) if j != i and points)
-        log.info(msgs["generating_section"].format(i=i + 1, total=len(documented), section=section))
-        section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
-        text = generate_section(topic, section, role["goal"], sections, other_sections, L, section_prompt, own_points, other_points)
+    sections: list[str] = []
+    ideas: list[dict] = []
+    for i, (question, facts) in enumerate(documented):
+        log.info(msgs["generating_section"].format(i=i + 1, total=len(documented), section=question))
+        upcoming = documented[i + 1][0] if i + 1 < len(documented) else ""
+        text = generate_beat(topic, central, question, facts, (i + 1, len(documented)), sections[-1].split("\n\n")[-1] if sections else "",
+                             upcoming, hook, L, system_date)
         text = drop_repeated_sentences(text, sections, back_reference=dedup_reference(L))
         sections.append(text)
-        points = resume_section(text, L)
-        processed_sections.append(points)
+        ideas.append(resume_section(text, L))
 
-    # L'intro vient après les parties, pour annoncer leur contenu avec les mêmes chiffres
+    # L'introduction vient après les étapes : elle n'annonce et ne cite que ce qu'elles disent
     log.info(msgs["generating_intro"])
-    intro = generate_intro(topic, questions, sections, L, system_prompt)
-    intro = drop_unsupported_figures(intro, sections, L)
+    intro = generate_cold_open(topic, central, hook, sections, L, system_prompt)
+    intro = drop_unsupported_figures(intro, [*sections, hook], L)
 
     log.info(msgs["generating_conclusion"])
-    conclusion = generate_conclusion(topic, processed_sections, L, system_prompt)
+    conclusion = generate_closing(topic, central, ideas, L, system_prompt)
 
-    # Passe finale : le corps fait foi, l'intro et la conclusion perdent ce qu'il a déjà dit
-    # (la conclusion aussi ce que dit l'intro)
+    # Le corps fait foi : l'introduction et la conclusion perdent ce qu'il a déjà dit
     conclusion = drop_repeats_keeping_some(conclusion, [intro, *sections], dedup_reference(L))
     intro = drop_repeats_keeping_some(intro, sections, dedup_reference(L))
     sections.insert(0, intro)
