@@ -246,12 +246,18 @@ NO_WEB_DATA = "Pas de données web récentes disponibles."
 # des pages du sujet ; les autres échouent, ou rendent 10 pages à côté (Los Angeles, forums, sites pour adultes)
 # que search_web écarte. « auto » est exclu : il passe par duckduckgo, dont les délais dépassés ralentissent chaque essai.
 # Une fois sur trois, et moins quand l'adresse est limitée
-SEARCH_ATTEMPTS = 6
+SEARCH_ATTEMPTS = 3
 SEARCH_BACKENDS = ["yahoo,brave,mojeek,startpage", "bing", "yahoo"]
 SEARCH_RETRY_DELAY = 2  # secondes entre deux essais (le moteur ne répond qu'une fois sur deux ou trois)
 # Après autant de recherches échouées d'affilée, le moteur bloque : moins d'essais jusqu'à ce qu'il réponde
 SEARCH_BLOCKED_AFTER = 2
-SEARCH_BLOCKED_ATTEMPTS = 3
+SEARCH_BLOCKED_ATTEMPTS = 1
+# Une recherche échouée n'est pas rejouée avant ce délai (secondes) : redemander la même chose à un moteur
+# qui vient de refuser la prolonge
+FAILED_SEARCH_SECONDS = 2 * 3600
+# Délai minimal entre deux requêtes aux moteurs (secondes)
+SEARCH_SPACING = 3
+last_search = 0.0
 
 # Cache des recherches, des pages et de Wikipédia : un même sujet relancé réutilise ses sources (--no-cache l'ignore)
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
@@ -262,16 +268,17 @@ cache_hits = Counter()
 def cache_file(kind: str, key: str) -> str:
     return os.path.join(CACHE_DIR, f"{kind}-{hashlib.sha1(key.encode()).hexdigest()}.json")
 
-def cache_get(kind: str, key: str):
-    """La valeur gardée, ou None si elle manque, a plus de CACHE_DAYS jours ou est illisible."""
+def cache_get(kind: str, key: str, max_age: float = CACHE_DAYS * 86400):
+    """La valeur gardée, ou None si elle manque, a plus de `max_age` secondes ou est illisible."""
     if not use_cache:
         return None
     path = cache_file(kind, key)
     try:
         with open(path, encoding="utf-8") as f:
             entry = json.load(f)
-        if time.time() - entry["time"] > CACHE_DAYS * 86400:
-            os.remove(path)
+        if time.time() - entry["time"] > max_age:
+            if max_age >= CACHE_DAYS * 86400:
+                os.remove(path)
             return None
         cache_hits[kind] += 1
         return entry["value"]
@@ -478,13 +485,16 @@ class SearchSuspended(BaseException):
     pour traverser les « except Exception » de la génération, qui l'avaleraient."""
 
 def search_web(query: str) -> list[dict]:
-    global failed_searches, engines_paused_until
+    global failed_searches, engines_paused_until, last_search
     # Un article en tête de requête (« La guerre froide », « Le mur de Berlin ») fait chercher le mot lui-même :
     # « La » rend Los Angeles, « Le » une page de grammaire
     query = re.sub(r"^(?:(?:l|d|de l)['’]|(?:le|la|les|un|une|des|du|de la)\s+)", "", query.strip(), flags=re.IGNORECASE) or query
     kept = cache_get("search", query)
     if kept:
         return kept
+    if cache_get("failed_search", query, FAILED_SEARCH_SECONDS):
+        log.debug(f"Recherche échouée il y a peu, non rejouée : {query}")
+        return []
     if time.time() < engines_paused_until:
         log.debug(f"Moteurs en pause, recherche sautée : {query}")
         return []
@@ -494,6 +504,9 @@ def search_web(query: str) -> list[dict]:
     refused = False   # un moteur a-t-il refusé (erreur, délai dépassé, rien du tout) au lieu de répondre à côté ?
     for attempt in range(1, attempts + 1):
         try:
+            # Les moteurs limitent le rythme des requêtes d'une même adresse
+            time.sleep(max(0.0, last_search + SEARCH_SPACING - time.monotonic()))
+            last_search = time.monotonic()
             with suppress_all_output():
                 with DDGS() as ddgs:
                     results = list(ddgs.text(query, max_results=10, backend=SEARCH_BACKENDS[(attempt - 1) % len(SEARCH_BACKENDS)]))
@@ -512,6 +525,7 @@ def search_web(query: str) -> list[dict]:
                 log.warning(f"Recherche web échouée pour « {query} » après {attempt} essais : {e}")
             else:
                 time.sleep(SEARCH_RETRY_DELAY)
+    cache_put("failed_search", query, ["échec"])
     if not refused:
         return []   # que des réponses à côté du sujet : ni refus, ni preuve que les moteurs répondent
     failed_searches += 1

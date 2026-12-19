@@ -112,7 +112,7 @@ run.bat --lang en "Containerization in critical environments"
 
 ### Cache
 
-Search results, downloaded pages and Wikipedia answers are kept for 7 days in the `cache/` folder (ignored by git, expired files are removed at start). Regenerating a podcast on the same subject reuses them instead of searching again; only successes are kept, never a failed search. `--no-cache` ignores it for one run, and deleting the folder empties it.
+Search results, downloaded pages and Wikipedia answers are kept for 7 days in the `cache/` folder (ignored by git, expired files are removed at start). Regenerating a podcast on the same subject reuses them instead of searching again; pages and answers are only kept on success, while a failed search is remembered for 2 hours so the search engines are not asked the same thing again right after refusing it. Searches are spaced by at least 3 seconds and retried at most 3 times (once when the engines seem to block the address). `--no-cache` ignores it for one run, and deleting the folder empties it.
 
 ### Long format
 
