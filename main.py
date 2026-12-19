@@ -111,7 +111,7 @@ HOOK_COVERAGE_STEMS = 4
 # Longueur d'une étape, en mots (format court, format long)
 BEAT_CAP = 450
 LONG_BEAT_CAP = 550
-LONG_BEAT_FLOOR = 250
+LONG_BEAT_FLOOR = 200
 # Format long : fiches déjà données, rappelées à l'extraction de la suivante (au-delà, le prompt grossit sans gain)
 LONG_USED_FACTS = 40
 # Idées déjà dites rappelées à chaque étape, pour qu'elle n'explique pas deux fois la même notion
@@ -1350,12 +1350,13 @@ def generate_angle(topic: str, web_data: str, L: dict, system_prompt: str) -> tu
     return question or topic, hook, beats
 
 
-def extract_facts(topic: str, beat: str, documentation: str, used: list[str], L: dict, system_prompt: str, known: str = "") -> list[str]:
+def extract_facts(topic: str, beat: str, documentation: str, used: list[str], L: dict, system_prompt: str, known: str = "", rules: str = "") -> list[str]:
     """Fiches de faits d'une étape : des phrases autonomes tirées de la documentation, sans nombre inventé
     (`known` : la documentation générale du sujet, que le modèle voit aussi dans son prompt système)
     et sans redite des étapes précédentes. La première fiche est la plus marquante."""
     already = "\n".join(f"- {f}" for f in used) or "-"
-    raw = call_llm(L["prompts"]["fact_cards"].format(topic=topic, beat=beat, context=documentation, used=already, count=MAX_BEAT_FACTS),
+    raw = call_llm(L["prompts"]["fact_cards"].format(topic=topic, beat=beat, context=documentation, used=already, count=MAX_BEAT_FACTS,
+                                                   rules=L["prompts"]["fact_rules"].format(rules=rules) if rules and "fact_rules" in L["prompts"] else ""),
                    system_prompt, temperature=0.2, max_tokens=1600)
     facts: list[str] = []
     for card in extract_tag_list(raw, "F"):
@@ -1454,8 +1455,9 @@ def generate_cold_open(topic: str, central: str, hook: str, body: list[str], L: 
     return localize_numbers(clean_text(extract_tag(raw, "I") or raw), L)
 
 
-def generate_closing(topic: str, central: str, ideas: list[dict], L: dict, system_prompt: str) -> str:
-    points = "\n".join(f"- {s['ideas']}" for s in ideas if s.get("ideas"))
+def generate_closing(topic: str, central: str, ideas: list[dict], L: dict, system_prompt: str, by_part: Optional[list[str]] = None) -> str:
+    """`by_part` : les idées regroupées sous la question de leur partie (format long), pour ne pas prêter à un jeu ce qu'un autre a fait."""
+    points = "\n\n".join(by_part) if by_part else "\n".join(f"- {s['ideas']}" for s in ideas if s.get("ideas"))
     prompt = L["prompts"]["closing"].format(topic=topic, central=central, key_points=points, style=L["target_style"])
     raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=700)
     return localize_numbers(clean_text(extract_tag(raw, "C") or raw), L)
@@ -1980,7 +1982,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     used: list[str] = []
     for part_number, (part_question, role, subparts) in enumerate(plan):
         for section, own_points, data in subparts:
-            facts = extract_facts(topic, section, data, used[-LONG_USED_FACTS:], L, system_cards)
+            facts = extract_facts(topic, section, data, used[-LONG_USED_FACTS:], L, system_cards, rules=role.get("rules", ""))
             if len(facts) < MIN_BEAT_FACTS and not (not cards and facts):
                 log.warning(msgs["skipping_section"].format(section=section))
                 continue
@@ -1991,8 +1993,8 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
             cards.append((part_question, section, facts, part_number, role.get("rules", "")))
     if not cards:
         raise GenerationError("Aucune fiche de faits : génération arrêtée")
-    # Dans les deux premières parties : une accroche tirée de la fin de l'épisode ouvrirait la rétrospective au milieu
-    hook = choose_hook(topic, central or topic, [facts[0] for _, _, facts, number, _ in cards if number <= 1] or [facts[0] for _, _, facts, _, _ in cards], L)
+    # Dans les deux premières parties, hors la première sous-partie que l'étape 1 raconte déjà : une accroche tirée de la fin de l'épisode ouvrirait la rétrospective au milieu
+    hook = choose_hook(topic, central or topic, [facts[0] for i, (_, _, facts, number, _) in enumerate(cards) if number <= 1 and i > 0] or [facts[0] for _, _, facts, _, _ in cards], L)
     for i, (part_question, section, facts, part_number, rules) in enumerate(cards):
         if hook and facts[0] == hook:
             cards[i] = (part_question, section, facts[1:] or facts, part_number, rules)
@@ -2034,7 +2036,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     intro = drop_unsupported_figures(intro, [*body, hook], L)
 
     log.info(msgs["generating_conclusion"])
-    conclusion = generate_closing(topic, central or topic, ideas, L, system_date)
+    conclusion = generate_closing(topic, central or topic, ideas, L, system_date, summary)
     conclusion = drop_repeats_keeping_some(conclusion, [intro, *body], dedup_reference(L))
     intro = keep_opening(intro, body, L)
 
