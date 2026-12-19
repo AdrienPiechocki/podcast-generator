@@ -1197,7 +1197,7 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
     for doubt in doubts:
         sentence, reason, new = doubt["sentence"], doubt["reason"], None
         try:
-            prompt = L["prompts"]["figure_fix"].format(**{k: doubt[k] for k in ("passages", "context", "sentence", "reason")})
+            prompt = L["prompts"]["figure_fix"].format(**{k: doubt[k] for k in ("passages", "context", "sentence", "following", "reason")})
             answer = call_llm(prompt, temperature=0, max_tokens=400)
         except GenerationError as e:
             log.warning(f"Phrase non corrigée ({e}) : {sentence}")
