@@ -106,6 +106,8 @@ EPISODE_SOURCES = 5
 BEAT_SOURCES = 5
 # Deux fiches qui partagent cette part de leurs mots disent la même chose
 SAME_FACT_SHARE = 0.6
+# Mots que l'accroche et une étape doivent partager pour que l'étape raconte l'événement de l'accroche
+HOOK_COVERAGE_STEMS = 4
 # Longueur d'une étape, en mots (format court, format long)
 BEAT_CAP = 450
 LONG_BEAT_CAP = 550
@@ -1228,6 +1230,12 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
             continue
         # Une comparaison que ni la correction ni les sources ne tiennent (« l'équivalent de la France ») est
         # souvent fausse : mieux vaut la retirer que la laisser à vérifier. Seule une phrase seule dans son paragraphe reste
+        # Une attribution, une accusation ou une propriété que les sources ne confirment pas ne reste jamais dans l'audio :
+        # la laisser « à vérifier à la main » reviendrait à l'affirmer
+        claim = L.get("sensitive_claim")
+        if new is None and claim and re.search(claim, sentence, re.IGNORECASE) and not doubt["alone"] \
+                and not (back_reference and re.match(back_reference, doubt["following"])):
+            new = ""
         comparison = L.get("comparison")
         if new is None and comparison and re.search(comparison, sentence, re.IGNORECASE) and not doubt["alone"]:
             new = ""
@@ -1484,6 +1492,23 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
         sources.append(f"=== {beat[0]} ===\n{data}")
         used += facts
         documented.append((beat[0], facts))
+
+    # L'accroche promet un événement : une étape doit le raconter, sinon l'épisode ne tient pas sa promesse
+    if hook and "hook_beat" in L["prompts"]:
+        hook_stems = word_stems(hook) - word_stems(topic)
+        covered = any(len(hook_stems & word_stems(" ".join([q, *facts]))) >= HOOK_COVERAGE_STEMS for q, facts in documented)
+        if not covered:
+            subject = " ".join(sorted(proper_nouns(topic))) or topic.split(":")[0].strip()
+            extra = (L["prompts"]["hook_beat"].format(hook=hook.rstrip(".")),
+                     " ".join([subject, *sorted(proper_nouns(hook))])[:200])
+            found = document_beat(topic, central, extra, used, web_data, wiki_lang, L, system_date + L["prompts"]["system_data"].format(context=web_data))
+            if found:
+                log.info(f"Étape ajoutée pour l'accroche : {extra[0]}")
+                sources.append(f"=== {extra[0]} ===\n{found[1]}")
+                used += found[0]
+                documented.insert(min(2, len(documented)), (extra[0], found[0]))
+            else:
+                log.warning("Aucune documentation pour l'événement de l'accroche")
 
     # Sans accroche valable dans les sources, l'ouverture reprendrait un fait que le corps raconte aussi : on la prend dans les fiches
     if not hook:
