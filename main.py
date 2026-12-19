@@ -1,7 +1,8 @@
 import asyncio
 import hashlib
 import edge_tts
-import voix_perso
+import elevenlabs_tts
+import wave
 import re
 import ollama
 import os
@@ -27,6 +28,22 @@ from contextlib import contextmanager
 from functools import lru_cache
 from collections import Counter
 from xml.sax.saxutils import escape
+
+def load_dotenv(path: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")) -> None:
+    """Lit les lignes CLE=valeur du fichier .env ; une variable déjà définie dans l'environnement est conservée."""
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+load_dotenv()
+
 
 # ---------------------------
 # 🪵 Logging
@@ -2131,10 +2148,10 @@ TTS_PARALLEL = 6
 TTS_ATTEMPTS = 3
 # Des textes courts, pour que la synthèse se répartisse entre les requêtes
 TTS_MAX_BYTES = 900
-# L'audio d'edge-tts est un MP3 à débit constant : sa durée se déduit de sa taille
+# L'audio d'edge-tts (repli) est un MP3 à débit constant : sa durée se déduit de sa taille
 TTS_BYTES_PER_SECOND = 48_000 // 8
 
-def split_for_tts(text: str) -> list[str]:
+def split_for_tts(text: str, max_bytes: int = TTS_MAX_BYTES) -> list[str]:
     """Des blocs de phrases entières, jamais à cheval sur deux paragraphes :
     les raccords tombent là où la voix marque déjà une pause."""
     pieces = []
@@ -2142,7 +2159,7 @@ def split_for_tts(text: str) -> list[str]:
         current = ""
         for sentence in SENTENCE_END.split(paragraph.strip()):
             joined = f"{current} {sentence}".strip()
-            if current and len(escape(joined).encode()) > TTS_MAX_BYTES:
+            if current and len(escape(joined).encode()) > max_bytes:
                 pieces.append(current)
                 current = sentence
             else:
@@ -2195,23 +2212,20 @@ async def generate_audio_and_subs(text, voice, audio_path, srt_path, rate="+0%")
         else:
             f.write(subtitles)
 
-def generate_audio_and_subs_local(text, audio_path, srt_path, max_chars=1200):
-    """Même sortie qu'avec edge-tts, mais la voix vient du serveur VOIX_URL (français seulement)."""
-    blocks = [""]
-    for sentence in re.split(r"(?<=[.!?…])\s+", text.strip()):
-        if blocks[-1] and len(blocks[-1]) + len(sentence) + 1 > max_chars:
-            blocks.append(sentence)
-        else:
-            blocks[-1] = f"{blocks[-1]} {sentence}".strip()
-    writer = voix_perso.WavWriter(audio_path)
-    all_cues = []
-    try:
-        for block in blocks:
-            wav, phrases = voix_perso.synthesize(block)
-            all_cues += voix_perso.cues(phrases, writer.add(wav))
-    finally:
-        writer.close()
-    voix_perso.write_vtt(srt_path, all_cues)
+def generate_audio_and_subs_elevenlabs(text, lang_data, audio_path, srt_path):
+    """Un vrai WAV et un VTT, mais la voix vient d'ElevenLabs."""
+    results = elevenlabs_tts.synthesize_all(
+        split_for_tts(text, elevenlabs_tts.MAX_CHARS), elevenlabs_tts.voice_id(lang_data), lang_data.get("elevenlabs_speed"))
+    all_cues, offset = [], 0.0
+    with wave.open(audio_path, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(elevenlabs_tts.SAMPLE_RATE)
+        for pcm, phrases, seconds in results:
+            all_cues += elevenlabs_tts.cues(phrases, offset)
+            wav.writeframes(pcm)
+            offset += seconds
+    elevenlabs_tts.write_vtt(srt_path, all_cues)
 
 # ---------------------------
 # 🎧 Full pipeline
@@ -2271,14 +2285,15 @@ def create_podcast(
     srt_path = os.path.join(output_dir, "podcast.vtt")
     tmp_text, tmp_audio, tmp_srt = (os.path.join(output_dir, f"podcast.tmp.{ext}") for ext in ("txt", "wav", "vtt"))
 
-    local_voice = voix_perso.enabled() and lang == "fr"
-
     def speak():
         log.info(msgs["generating_audio"])
-        if local_voice:
-            generate_audio_and_subs_local(content, tmp_audio, tmp_srt)
-        else:
-            asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt, L.get("voice_rate", "+0%")))
+        if elevenlabs_tts.enabled(L):
+            try:
+                generate_audio_and_subs_elevenlabs(content, L, tmp_audio, tmp_srt)
+                return
+            except Exception as e:
+                log.warning(f"ElevenLabs a échoué, bascule sur edge-tts : {e}")
+        asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt, L.get("voice_rate", "+0%")))
 
     try:
         # La vérification corrige le texte : la voix vient après. Elle libère aussi le modèle.
