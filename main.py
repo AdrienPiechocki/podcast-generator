@@ -82,7 +82,6 @@ MAX_TITLE_CHECKS = 3
 TITLE_ROUNDS = 3
 # Au-delà de ce nombre de noms propres repris des parties précédentes, on réécrit.
 # Des reprises sont normales : toutes les parties parlent du même sujet.
-MAX_REPEATED_NAMES = 5
 # Une phrase est redite quand cette part de ses mots (pondérés par leur rareté) figure
 # déjà dans une seule phrase précédente. En dessous de MIN_SENTENCE_STEMS mots, on la garde.
 REPEATED_SENTENCE_SHARE = 0.5
@@ -92,17 +91,35 @@ MIN_SENTENCE_STEMS = 4
 FINAL_REPEATED_SENTENCE_SHARE = 0.4
 # Entre sous-parties, qui puisent dans les mêmes pages : une reformulation partage moins de mots
 # avec sa jumelle qu'une phrase recopiée, d'où un seuil plus bas que dans une même sous-partie
-CROSS_SUBPART_SHARE = 0.4
 MAX_QUESTION_CHARS = 300
 OUTLINE_TRIES = 3
 # ---- Format long : chaque partie du plan est divisée en sous-parties ----
 FORMATS = {"short": "short", "court": "short", "long": "long"}
+
+# Format court : un fil narratif (une question, une accroche, des étapes), chaque étape écrite
+# à partir de fiches de faits tirées des sources, sans rien d'autre
+EPISODE_BEATS = 5
+MIN_BEAT_FACTS = 3
+MAX_BEAT_FACTS = 9
+EPISODE_SOURCES = 5
+# Pages gardées pour documenter chaque étape
+BEAT_SOURCES = 5
+# Deux fiches qui partagent cette part de leurs mots disent la même chose
+SAME_FACT_SHARE = 0.6
+# Mots que l'accroche et une étape doivent partager pour que l'étape raconte l'événement de l'accroche
+HOOK_COVERAGE_STEMS = 4
+# Longueur d'une étape, en mots (format court, format long)
+BEAT_CAP = 450
+LONG_BEAT_CAP = 550
+LONG_BEAT_FLOOR = 200
+# Format long : fiches déjà données, rappelées à l'extraction de la suivante (au-delà, le prompt grossit sans gain)
+LONG_USED_FACTS = 40
+# Idées déjà dites rappelées à chaque étape, pour qu'elle n'explique pas deux fois la même notion
+MAX_COVERED = 3000
 # Parties du plan, puis sous-parties de chacune (3 par défaut, réglable avec --subparts)
 PARTS = 5
-SUBPARTS = 3
+SUBPARTS = 4
 MAX_SUBPARTS = 10
-SUBPART_MIN_WORDS = 250
-SUBPART_MAX_WORDS = 500
 SUBPART_ROUNDS = 3
 # Deux questions qui partagent cette part de leurs mots demandent la même chose
 SAME_QUESTION_SHARE = 0.6
@@ -115,20 +132,12 @@ SUBPART_PAGES = 6
 SHARED_PAGE_CHARS = 1500
 MIN_SUBPART_PAGES = 2
 # Termes que la passe de définitions ajoute au plus, et mots d'une définition
-MAX_DEFINITIONS = 12
-MAX_DEFINITION_WORDS = 35
 # Recherche élargie : pages sur le sujet, puis sur les sujets voisins qu'elles citent
 LONG_TOPIC_SOURCES = 6
 MAX_RELATED_SUBJECTS = 8
-RELATED_PAGES = 4
-EXPAND_TRIES = 2
 # Une sous-partie à qui le retrait des redites enlève cette part de ses mots ne se tient plus :
 # elle est réécrite d'un bloc, un complément collé à la suite ne réparerait pas les trous
-MIN_PARAGRAPH_WORDS = 60  # en dessous, un paragraphe est un fragment
-MAX_CUT_SHARE = 0.25
-REWRITE_TRIES = 2
 # Résumé des parties précédentes : le texte entier ne tiendrait plus dans le contexte
-MAX_COVERED_CHARS = 6000
 # Composition du sujet, donnée au plan et à son contrôle
 MAX_SCOPE_CHARS = 5000
 SCOPE_WORDS = "composition plan structure sommaire contenu partie chapitres questions"
@@ -240,12 +249,18 @@ NO_WEB_DATA = "Pas de données web récentes disponibles."
 # des pages du sujet ; les autres échouent, ou rendent 10 pages à côté (Los Angeles, forums, sites pour adultes)
 # que search_web écarte. « auto » est exclu : il passe par duckduckgo, dont les délais dépassés ralentissent chaque essai.
 # Une fois sur trois, et moins quand l'adresse est limitée
-SEARCH_ATTEMPTS = 6
+SEARCH_ATTEMPTS = 3
 SEARCH_BACKENDS = ["yahoo,brave,mojeek,startpage", "bing", "yahoo"]
 SEARCH_RETRY_DELAY = 2  # secondes entre deux essais (le moteur ne répond qu'une fois sur deux ou trois)
 # Après autant de recherches échouées d'affilée, le moteur bloque : moins d'essais jusqu'à ce qu'il réponde
 SEARCH_BLOCKED_AFTER = 2
-SEARCH_BLOCKED_ATTEMPTS = 3
+SEARCH_BLOCKED_ATTEMPTS = 1
+# Une recherche échouée n'est pas rejouée avant ce délai (secondes) : redemander la même chose à un moteur
+# qui vient de refuser la prolonge
+FAILED_SEARCH_SECONDS = 2 * 3600
+# Délai minimal entre deux requêtes aux moteurs (secondes)
+SEARCH_SPACING = 3
+last_search = 0.0
 
 # Cache des recherches, des pages et de Wikipédia : un même sujet relancé réutilise ses sources (--no-cache l'ignore)
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
@@ -256,16 +271,17 @@ cache_hits = Counter()
 def cache_file(kind: str, key: str) -> str:
     return os.path.join(CACHE_DIR, f"{kind}-{hashlib.sha1(key.encode()).hexdigest()}.json")
 
-def cache_get(kind: str, key: str):
-    """La valeur gardée, ou None si elle manque, a plus de CACHE_DAYS jours ou est illisible."""
+def cache_get(kind: str, key: str, max_age: float = CACHE_DAYS * 86400):
+    """La valeur gardée, ou None si elle manque, a plus de `max_age` secondes ou est illisible."""
     if not use_cache:
         return None
     path = cache_file(kind, key)
     try:
         with open(path, encoding="utf-8") as f:
             entry = json.load(f)
-        if time.time() - entry["time"] > CACHE_DAYS * 86400:
-            os.remove(path)
+        if time.time() - entry["time"] > max_age:
+            if max_age >= CACHE_DAYS * 86400:
+                os.remove(path)
             return None
         cache_hits[kind] += 1
         return entry["value"]
@@ -472,13 +488,16 @@ class SearchSuspended(BaseException):
     pour traverser les « except Exception » de la génération, qui l'avaleraient."""
 
 def search_web(query: str) -> list[dict]:
-    global failed_searches, engines_paused_until
+    global failed_searches, engines_paused_until, last_search
     # Un article en tête de requête (« La guerre froide », « Le mur de Berlin ») fait chercher le mot lui-même :
     # « La » rend Los Angeles, « Le » une page de grammaire
     query = re.sub(r"^(?:(?:l|d|de l)['’]|(?:le|la|les|un|une|des|du|de la)\s+)", "", query.strip(), flags=re.IGNORECASE) or query
     kept = cache_get("search", query)
     if kept:
         return kept
+    if cache_get("failed_search", query, FAILED_SEARCH_SECONDS):
+        log.debug(f"Recherche échouée il y a peu, non rejouée : {query}")
+        return []
     if time.time() < engines_paused_until:
         log.debug(f"Moteurs en pause, recherche sautée : {query}")
         return []
@@ -488,6 +507,9 @@ def search_web(query: str) -> list[dict]:
     refused = False   # un moteur a-t-il refusé (erreur, délai dépassé, rien du tout) au lieu de répondre à côté ?
     for attempt in range(1, attempts + 1):
         try:
+            # Les moteurs limitent le rythme des requêtes d'une même adresse
+            time.sleep(max(0.0, last_search + SEARCH_SPACING - time.monotonic()))
+            last_search = time.monotonic()
             with suppress_all_output():
                 with DDGS() as ddgs:
                     results = list(ddgs.text(query, max_results=10, backend=SEARCH_BACKENDS[(attempt - 1) % len(SEARCH_BACKENDS)]))
@@ -506,6 +528,7 @@ def search_web(query: str) -> list[dict]:
                 log.warning(f"Recherche web échouée pour « {query} » après {attempt} essais : {e}")
             else:
                 time.sleep(SEARCH_RETRY_DELAY)
+    cache_put("failed_search", query, ["échec"])
     if not refused:
         return []   # que des réponses à côté du sujet : ni refus, ni preuve que les moteurs répondent
     failed_searches += 1
@@ -585,7 +608,7 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
         log.warning(f"Aucune source web pour « {query} »")
     return "\n".join(context_parts) if context_parts else default
 
-def get_section_context(query: str, fallback: str, default: str, question: str = "", wiki_lang: str = "", topic: str = "") -> str:
+def get_section_context(query: str, fallback: str, default: str, question: str = "", wiki_lang: str = "", topic: str = "", max_sources: int = MAX_SOURCES) -> str:
     """Documentation d'une partie. Les mots-clés séparés par « ; » donnent une recherche chacun,
     pour que la chose la mieux référencée ne prenne pas toute la place."""
     subjects = [q.strip() for q in query.split(";") if q.strip()][:MAX_SUBJECTS]
@@ -595,7 +618,8 @@ def get_section_context(query: str, fallback: str, default: str, question: str =
         found = "\n".join(c for c in contexts if c)
         if found:
             return found
-    return get_web_context(" ".join(subjects), fallback=fallback, default=default, focus=question, wiki_lang=wiki_lang, topic=topic)
+    return get_web_context(" ".join(subjects), fallback=fallback, default=default, focus=question, wiki_lang=wiki_lang, topic=topic,
+                           max_sources=max_sources)
 
 # ---------------------------
 # 🔧 LLM utilities
@@ -851,18 +875,8 @@ def proper_nouns(text: str) -> set[str]:
             names.add(" ".join(current))
     return names
 
-def repeated_names(text: str, previous_texts: list[str], subject: str) -> list[str]:
-    """Noms des sections précédentes réutilisés ici, hors mots du sujet et du plan."""
-    subject_words = {w.lower() for w in WORD_PATTERN.findall(subject)}
-    seen = set().union(*(proper_nouns(t) for t in previous_texts))
-    return sorted(
-        name for name in seen
-        if not set(name.lower().split()) <= subject_words and re.search(rf"\b{re.escape(name)}\b", text)
-    )
-
-
-# Pas de coupure après une initiale seule (« George R. R. Martin »)
-SENTENCE_END = re.compile(r"(?<=[.!?…])(?<!\b[A-ZÀ-ÖØ-Þ]\.)\s+")
+ABBREVIATIONS = ("av", "apr", "env", "Mme", "Mlle", "Dr", "Pr", "St", "Ste", "vol", "fig", "ch", "cf", "p")
+SENTENCE_END = re.compile(r"(?<=[.!?…])(?<!\b[A-ZÀ-ÖØ-Þ]\.)" + "".join(rf"(?<!\b{a}\.)" for a in ABBREVIATIONS) + r"\s+")
 
 def sentence_stems(sentence: str) -> set[str]:
     """Débuts des mots de 4 lettres et plus, sans accents."""
@@ -966,82 +980,6 @@ def remove_repeated_passages(sections: list[str], L: dict) -> list[str]:
     return result
 
 
-def generate_section(topic: str, section: str, goal: str, previous_texts: list[str], other_sections: list[str], L: dict, system_prompt: str, own_points: str = "", other_points: str = "", earlier: str = "", rules: str = "", define: bool = True) -> str:
-    """`earlier` : résumé de ce qui précède `previous_texts`, quand tout redonner prendrait trop de place."""
-    # Le texte entier : un résumé ne dit pas quels termes ont déjà été expliqués
-    already_covered = ""
-    if previous_texts or earlier:
-        covered = "\n\n".join(filter(None, [earlier, *previous_texts]))
-        already_covered = L["prompts"]["already_covered_label"].format(text=covered)
-
-    # Sans ce partage, chaque partie reprend les notions de base depuis le début
-    scope = "\n".join(
-        L["prompts"][label].format(points=points)
-        for label, points in (("own_points_label", own_points), ("other_points_label", other_points))
-        if points and label in L["prompts"]
-    )
-    # Ce que l'auteur du plan demande de ne pas faire : respecté, sans devenir un fait ni une phrase du texte
-    if rules and "writing_rules_label" in L["prompts"]:
-        scope = "\n".join(filter(None, [scope, L["prompts"]["writing_rules_label"].format(rules=rules)]))
-
-    # Format long : les définitions viennent d'une passe sur le texte entier (add_definitions), une par terme
-    if not define and "no_definitions" in L["prompts"]:
-        scope = "\n".join(filter(None, [scope, L["prompts"]["no_definitions"]]))
-
-    base_prompt_kwargs = dict(
-        terms=L["prompts"]["terms_rule"] if define else L["prompts"]["terms_rule_none"],
-        topic=topic,
-        section=section,
-        goal=goal,
-        already_covered=already_covered,
-        other_sections=", ".join(other_sections),
-        scope=scope,
-        style=L["target_style"] if define else L["target_style_no_terms"]
-    )
-
-    prompt = L["prompts"]["section_generation"].format(**base_prompt_kwargs)
-    raw = call_llm(prompt, system_prompt, temperature=0.4, max_tokens=1600)
-    content = extract_tag(raw, "P") or clean_text(raw)
-
-    # Une seule réécriture si trop de noms reviennent ; on garde la meilleure version
-    subject = " ".join([topic, section, *other_sections])
-    repeated = repeated_names(content, previous_texts, subject)
-    if len(repeated) <= MAX_REPEATED_NAMES:
-        log.debug(L["log_messages"]["log_verify_ok"].format(section=section))
-        return content
-
-    violations_str = ", ".join(repeated)
-    log.debug(L["log_messages"]["log_verify_fail"].format(section=section, violations=violations_str))
-    regen_prompt = L["prompts"]["section_regenerate"].format(**base_prompt_kwargs, violations=violations_str)
-    raw = call_llm(regen_prompt, system_prompt, temperature=0.6, max_tokens=1600)
-    rewritten = extract_tag(raw, "P") or clean_text(raw)
-
-    if len(repeated_names(rewritten, previous_texts, subject)) < len(repeated):
-        return rewritten
-    return content
-
-
-def long_style(label: str, L: dict) -> str:
-    """Le format long ne définit rien dans ses textes : add_definitions le fait une fois, sur le texte entier."""
-    return L["target_style_no_terms"] if label.startswith("long") and "target_style_no_terms" in L else L["target_style"]
-
-
-def generate_intro(topic: str, outline: list[str], body: list[str], L: dict, system_prompt: str, label: str = "intro_generation") -> str:
-    # En liste numérotée avec son nombre : sinon le modèle annonce « quatre étapes » et en oublie une sur cinq
-    outline_str = "\n".join(f"{i}. {q}" for i, q in enumerate(outline, 1)) if label.startswith("long") else ", ".join(outline)
-    prompt = L["prompts"][label].format(
-        topic=topic,
-        count=len(outline),
-        outline_str=outline_str,
-        script="\n\n".join(body),
-        style=long_style(label, L)
-    )
-
-    raw = call_llm(prompt, system_prompt, temperature=0.8)
-    content = extract_tag(raw, "I")
-    return content if content else clean_text(raw)
-
-# Nombres écrits en chiffres, avec leurs séparateurs : « 2 000 », « 37,6 », « 1.5 »
 NUMBER = re.compile(r"\d+(?:(?:[.,]|\s(?=\d{3}(?!\d)))\d+)*")
 
 def numbers(text: str) -> set[str]:
@@ -1087,21 +1025,6 @@ def strip_figures(sentence: str, unknown: set[str], known: set[str], L: dict) ->
     return new
 
 
-def generate_conclusion(topic: str, processed_sections: list[dict], L: dict, system_prompt: str, label: str = "conclusion_generation") -> str:
-    all_ideas = "\n".join(f"- {s['ideas']}" for s in processed_sections if s.get('ideas'))
-    all_keywords = "\n".join(f"- {kw}" for s in processed_sections for kw in s.get('keywords', '').splitlines() if kw.strip())
-    key_points = f"Idées couvertes :\n{all_ideas}\n\nTermes déjà utilisés (ne pas répéter) :\n{all_keywords}"
-
-    prompt = L["prompts"][label].format(
-        topic=topic,
-        key_points=key_points,
-        style=long_style(label, L)
-    )
-
-    raw = call_llm(prompt, system_prompt, temperature=0.3)
-    content = extract_tag(raw, "C")
-    return content if content else clean_text(raw)
-
 # ---------------------------
 # 🔎 Fact check
 # ---------------------------
@@ -1114,10 +1037,6 @@ MAX_NEW_WORDS = 0.5
 MAX_NEW_STEMS = 5
 # Une correction dont cette part des mots est déjà dans la phrase voisine la redit
 NEIGHBOUR_SHARE = 0.6
-# Une partie sans documentation reçoit d'autres questions avant d'être abandonnée
-REPLACEMENT_TRIES = 2
-# Faits que la documentation doit apporter à une question : compter est plus stable qu'un oui ou non
-MIN_SECTION_FACTS = 3
 # Documentation cumulée donnée au modèle : au-delà, elle ne tient plus dans son contexte
 MAX_CONTEXT_CHARS = 16000
 FACT_MIN_WORDS = 5
@@ -1126,16 +1045,6 @@ CHECKABLE = re.compile(
     r"\d|(?<=[\w,;:’'()«] )[A-ZÀ-ÖØ-Þ][\wÀ-ÿ'’-]+"
     r"|\b(?:deux|trois|quatre|cinq|dix|douze|vingt|cent|mille) fois\b|\b(?:tiers|quart|moitié|double|triple)\b"
     r"|\b(?:two|three|four|five|ten|twelve|twenty|hundred|thousand)(?:fold| times)\b|\b(?:third|quarter|half|twice)\b")
-
-def section_is_documented(question: str, context: str, L: dict) -> bool:
-    """La documentation répond-elle à la question ? Sinon le modèle comble le vide en inventant."""
-    if "section_check" not in L["prompts"]:
-        return True
-    answer = call_llm(L["prompts"]["section_check"].format(question=question, context=context), temperature=0, max_tokens=500)
-    facts = extract_tag_list(answer, "F")
-    log.debug(f"Partie documentée ? {question} → {len(facts)} faits : {facts}")
-    return len(facts) >= MIN_SECTION_FACTS
-
 
 def merge_pages(*contexts: str) -> str:
     """Réunit des documentations sans répéter un passage, dans la limite du contexte du modèle."""
@@ -1146,43 +1055,6 @@ def merge_pages(*contexts: str) -> str:
             kept.append(page + "\n")
             used += len(page)
     return "\n".join(kept)
-
-
-def document_section(topic: str, part: tuple[str, str, str], role: dict, others: list[str], gathered: list[str], web_data: str, wiki_lang: str, L: dict, required: bool = False) -> Optional[tuple[str, str, str]]:
-    """(question, notions, documentation) d'une partie, ou None si rien ne la documente.
-    Avant d'abandonner : une seconde recherche, puis d'autres questions tirées de ce qui a été trouvé."""
-    question, query, points = part
-    subject = " ".join(sorted(proper_nouns(topic))) or topic.split(':')[0].strip()
-    search = dict(default=web_data, wiki_lang=wiki_lang, topic=topic)
-    data = get_section_context(query, fallback=f"{subject} {role['search']}", question=question, **search)
-    if required or section_is_documented(question, data, L):
-        return question, points, data
-
-    # Les moteurs ne rendent pas deux fois les mêmes pages : une autre formulation en trouve d'autres
-    more = get_web_context(f"{subject} {role['search']}", default="", focus=question, wiki_lang=wiki_lang, topic=topic)
-    if more:
-        data = merge_pages(more, data)
-        if section_is_documented(question, data, L):
-            return question, points, data
-
-    if "section_replacement" not in L["prompts"]:
-        return None
-    rejected = [question]
-    for _ in range(REPLACEMENT_TRIES):
-        available = merge_pages(data, *gathered, web_data)
-        prompt = L["prompts"]["section_replacement"].format(
-            topic=topic, goal=role["goal"], others="\n".join(f"- {q}" for q in others),
-            rejected="\n".join(f"- {q}" for q in rejected), context=available)
-        proposed = parse_outline(call_llm(prompt, temperature=0.3, max_tokens=300), topic)[:1]
-        if not proposed:
-            continue
-        question, query, points = proposed[0]
-        data = merge_pages(get_section_context(query, fallback=f"{subject} {role['search']}", question=question, **{**search, "default": ""}), available)
-        if question_on_topic(question, topic, L) and section_is_documented(question, data, L):
-            log.info(L["log_messages"]["replacing_section"].format(section=question))
-            return question, points, data
-        rejected.append(question)
-    return None
 
 
 def source_windows(sources: str) -> list[str]:
@@ -1318,48 +1190,11 @@ def repeats_neighbour(rewritten: str, doubt: dict) -> bool:
     return False
 
 
-def already_explained(content: str, mention: re.Match) -> bool:
-    """Le texte explique déjà le terme à cet endroit : apposition (« la génération procédurale, une technique qui… »),
-    « est un… », ou une phrase suivante qui commence par « C'est… »."""
-    after = content[mention.end():mention.end() + 220]
-    return bool(re.match(r"[^.!?]{0,8}(?:,|\()\s*(?:une?|des|les|ces|cette|ce|l[ae]|l')\s", after, re.IGNORECASE)
-                or re.match(r"\s+(?:est|sont|désigne|signifie)\s+(?:une?|des|les|l[ae]|l')", after, re.IGNORECASE)
-                or re.search(r"[.!?]\s+(?:C'est|Ce sont|Il s'agit|Cela désigne)\b", after[:220]))
-
-
-def add_definitions(content: str, L: dict) -> tuple[str, int]:
-    """Texte avec la définition de ses termes techniques, une seule fois, après la phrase qui les cite en
-    premier. Le modèle ne fait que la liste des termes et leurs définitions : le texte n'est jamais réécrit."""
-    if "definitions" not in L["prompts"]:
-        return content, 0
-    try:
-        raw = call_llm(L["prompts"]["definitions"].format(text=content, count=MAX_DEFINITIONS), temperature=0.2, max_tokens=1500)
-    except GenerationError:
-        return content, 0
-    inserts: dict[int, str] = {}
-    for item in extract_tag_list(raw, "D"):
-        term, _, definition = (part.strip() for part in item.partition("|"))
-        definition = definition.rstrip()
-        # Une définition générale : sans chiffre, courte, et qui ne dit pas autre chose que le sens du terme
-        if not term or not definition or re.search(r"\d", definition) or len(definition.split()) > MAX_DEFINITION_WORDS:
-            continue
-        # Un nom propre (« Radiant AI ») ou un système de l'épisode ne se définit pas de mémoire ; les sigles (HUD) oui
-        if term[0].isupper() and not term.isupper():
-            continue
-        # La définition nomme le terme : sans cela (« C'est… »), elle tombe à côté de lui
-        if term.lower()[:max(4, len(term) - 3)] not in definition.lower():
-            continue
-        found = re.search(rf"(?<!\w){re.escape(term)}(?!\w)", content, re.IGNORECASE)
-        if not found or already_explained(content, found):
-            continue
-        end = re.compile(r"[.!?…](?=\s|$)").search(content, found.end())
-        position = end.end() if end else len(content)
-        # Plusieurs termes dans la même phrase : leurs définitions se suivent
-        inserts[position] = f"{inserts[position]} {definition}" if position in inserts else f" {definition}"
-    # Du dernier au premier : les positions des précédents ne bougent pas
-    for position in sorted(inserts, reverse=True):
-        content = content[:position] + inserts[position] + content[position:]
-    return content, len(inserts)
+def cites_only_attested_names(sentence: str, sources: list[str]) -> bool:
+    """La phrase nomme-t-elle quelqu'un, et chacun de ses noms propres est-il écrit dans les sources ?"""
+    names = proper_nouns(sentence)
+    text = "\n".join(sources).lower()
+    return bool(names) and all(name.lower() in text for name in names)
 
 
 def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
@@ -1372,7 +1207,7 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
     for doubt in doubts:
         sentence, reason, new = doubt["sentence"], doubt["reason"], None
         try:
-            prompt = L["prompts"]["figure_fix"].format(**{k: doubt[k] for k in ("passages", "context", "sentence", "reason")})
+            prompt = L["prompts"]["figure_fix"].format(**{k: doubt[k] for k in ("passages", "context", "sentence", "following", "reason")})
             answer = call_llm(prompt, temperature=0, max_tokens=400)
         except GenerationError as e:
             log.warning(f"Phrase non corrigée ({e}) : {sentence}")
@@ -1403,6 +1238,14 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
             continue
         # Une comparaison que ni la correction ni les sources ne tiennent (« l'équivalent de la France ») est
         # souvent fausse : mieux vaut la retirer que la laisser à vérifier. Seule une phrase seule dans son paragraphe reste
+        # Une attribution, une accusation ou une propriété que les sources ne confirment pas ne reste jamais dans l'audio :
+        # la laisser « à vérifier à la main » reviendrait à l'affirmer
+        claim = L.get("sensitive_claim")
+        # sauf si les noms qu'elle cite figurent tous dans les sources : le contrôle n'a alors lu que le mauvais passage
+        if new is None and claim and re.search(claim, sentence, re.IGNORECASE) and not doubt["alone"] \
+                and not (back_reference and re.match(back_reference, doubt["following"])) \
+                and not cites_only_attested_names(sentence, sources):
+            new = ""
         comparison = L.get("comparison")
         if new is None and comparison and re.search(comparison, sentence, re.IGNORECASE) and not doubt["alone"]:
             new = ""
@@ -1453,6 +1296,179 @@ def figures_report(changes: list[tuple[str, str, Optional[str]]], L: dict) -> st
 # ---------------------------
 # 🧠 Main pipeline
 # ---------------------------
+# ---------------------------
+# 🎬 Format court : fil narratif et fiches de faits
+# ---------------------------
+def parse_beats(raw: str, topic: str) -> list[tuple[str, str]]:
+    """Les étapes de l'épisode : (question, mots-clés de recherche)."""
+    beats: list[tuple[str, str]] = []
+    for line in extract_tag_list(raw, "B"):
+        line = re.sub(r"</?\w+>|\[/?\w*[>\]]?|\*", "", line).strip()
+        question, query = (part.strip() for part in [*line.split("|", 1), ""][:2])
+        question = re.sub(r"^\s*(?:\d+[\).]|[-–•])\s*", "", question)
+        if len(question) > MAX_QUESTION_CHARS:
+            question = question[:MAX_QUESTION_CHARS].rsplit(" ", 1)[0]
+        if len(question) >= 15 and not same_question(question, [q for q, _ in beats]):
+            beats.append((question, query[:200] or f"{topic} {question}"))
+    return beats
+
+
+def supported(fact: str, documentation: str) -> bool:
+    """Un nombre que la documentation ne contient pas est inventé : la fiche est écartée."""
+    return numbers(fact) <= numbers(documentation)
+
+
+def generate_angle(topic: str, web_data: str, L: dict, system_prompt: str) -> tuple[str, str, list[tuple[str, str]]]:
+    """(question centrale, fait d'accroche, étapes). Le fil de l'épisode, choisi d'après ce que disent les sources."""
+    prompt = L["prompts"]["angle_generation"].format(topic=topic, context=web_data, beats=EPISODE_BEATS)
+    fallback = L["fallback"]["outline"]
+    best: tuple[str, str, list] = ("", "", [])
+    for attempt in range(1, OUTLINE_TRIES + 1):
+        raw = call_llm(prompt, system_prompt, temperature=0.6, max_tokens=1200)
+        question = clean_text(extract_tag(raw, "Q") or "")
+        hook = clean_text(extract_tag(raw, "H") or "")
+        beats = parse_beats(raw, topic)
+        # Une accroche dont un chiffre ne vient pas des sources ne sert à rien : elle ouvrirait l'épisode sur une erreur
+        if hook and not supported(hook, web_data):
+            log.warning(f"Accroche écartée, un nombre n'est pas dans les sources : {hook}")
+            hook = ""
+        kept = []
+        for q, query in beats[:EPISODE_BEATS]:
+            if question_on_topic(q, topic, L):
+                kept.append((q, query))
+            else:
+                log.warning(f"Question hors sujet, écartée : {q}")
+        if len(kept) > len(best[2]) or (len(kept) == len(best[2]) and hook and not best[1]):
+            best = (question, hook, kept)
+        if len(kept) >= 4 and question:
+            break
+        log.warning(f"Fil de l'épisode incomplet (essai {attempt}/{OUTLINE_TRIES}) : {len(kept)} étapes")
+    question, hook, beats = best
+    if len(beats) < 3:
+        log.warning("Fil de l'épisode invalide, plan par défaut.")
+        beats = [(q, f"{topic} {q}") for q in fallback]
+    return question or topic, hook, beats
+
+
+def extract_facts(topic: str, beat: str, documentation: str, used: list[str], L: dict, system_prompt: str, known: str = "", rules: str = "") -> list[str]:
+    """Fiches de faits d'une étape : des phrases autonomes tirées de la documentation, sans nombre inventé
+    (`known` : la documentation générale du sujet, que le modèle voit aussi dans son prompt système)
+    et sans redite des étapes précédentes. La première fiche est la plus marquante."""
+    already = "\n".join(f"- {f}" for f in used) or "-"
+    raw = call_llm(L["prompts"]["fact_cards"].format(topic=topic, beat=beat, context=documentation, used=already, count=MAX_BEAT_FACTS,
+                                                   rules=L["prompts"]["fact_rules"].format(rules=rules) if rules and "fact_rules" in L["prompts"] else ""),
+                   system_prompt, temperature=0.2, max_tokens=1600)
+    facts: list[str] = []
+    for card in extract_tag_list(raw, "F"):
+        card = clean_text(card).lstrip("*-• ").strip()
+        if len(card.split()) < 5:
+            continue
+        if not supported(card, f"{documentation}\n{known}"):
+            log.debug(f"Fiche écartée, un nombre n'est pas dans la documentation : {card}")
+            continue
+        stems = word_stems(card)
+        if any(len(stems & other) / max(1, len(stems | other)) >= SAME_FACT_SHARE for other in map(word_stems, [*used, *facts])):
+            continue
+        facts.append(card)
+    return facts[:MAX_BEAT_FACTS]
+
+
+def facts_on_topic(topic: str, central: str, beat: str, facts: list[str], L: dict) -> bool:
+    """Les fiches parlent-elles du sujet de l'épisode, et pas d'un domaine voisin ou d'un homonyme ?"""
+    if "facts_check" not in L["prompts"]:
+        return True
+    answer = call_llm(L["prompts"]["facts_check"].format(topic=topic, central=central, beat=beat,
+                                                         facts="\n".join(f"- {f}" for f in facts)), temperature=0, max_tokens=250)
+    log.debug(f"Fiches dans le sujet ? {answer}")
+    return not re.search(r"\[(NON|NO)\]", answer, re.IGNORECASE)
+
+
+def document_beat(topic: str, central: str, beat: tuple[str, str], used: list[str], web_data: str, wiki_lang: str, L: dict, system_prompt: str,
+                  required: bool = False) -> Optional[tuple[list[str], str]]:
+    """(fiches, documentation) d'une étape, ou None si les sources n'y répondent pas.
+    Une seconde recherche, plus large, avant d'abandonner."""
+    question, query = beat
+    subject = " ".join(sorted(proper_nouns(topic))) or topic.split(":")[0].strip()
+    search = dict(wiki_lang=wiki_lang, topic=topic, max_sources=BEAT_SOURCES)
+    data = get_section_context(query, fallback=subject, default=web_data, question=question, **search)
+    facts = extract_facts(topic, question, data, used, L, system_prompt, web_data)
+    if len(facts) < MIN_BEAT_FACTS:
+        more = get_web_context(f"{subject} {search_keywords(question)}", default="", focus=question, **search)
+        if more:
+            data = merge_pages(more, data, web_data)
+            facts = extract_facts(topic, question, data, used, L, system_prompt, web_data)
+    if len(facts) >= MIN_BEAT_FACTS or (required and facts):
+        if required or facts_on_topic(topic, central, question, facts, L):
+            return facts, data
+        log.warning(f"Fiches hors sujet, partie écartée : {question}")
+    return None
+
+
+def localize_numbers(text: str, L: dict) -> str:
+    """En français la virgule marque les décimales : « 74.7 » devient « 74,7 » (« 1.000 » reste un millier)."""
+    if not L.get("locale", "").startswith("fr"):
+        return text
+    return re.sub(r"(?<![\d.,])(\d{1,3})\.(\d{1,2}|\d{4,})(?![\d.])", r"\1,\2", text)
+
+
+def beat_words(facts: list[str], cap: int, floor: int = 120) -> str:
+    """Longueur demandée : proportionnelle aux faits, pour qu'une étape peu documentée ne soit pas gonflée de généralités.
+    `floor` : la longueur minimale, plus haute au format long, où des étapes maigres s'additionnent."""
+    high = min(cap, max(floor + 80, 60 * len(facts)))
+    return f"{min(max(floor, 40 * len(facts)), high - 80)} à {high}"
+
+
+def generate_beat(topic: str, central: str, beat: str, facts: list[str], position: tuple[int, int], previous: str,
+                  upcoming: str, opening: str, L: dict, system_prompt: str, rules: str = "", cap: int = BEAT_CAP, covered: str = "", floor: int = 120) -> str:
+    """Une étape du récit, écrite à partir de ses seules fiches. `previous` : ce qui vient d'être dit,
+    `upcoming` : l'étape suivante, `opening` : l'accroche que l'introduction racontera."""
+    number, total = position
+    prompt = L["prompts"]["beat_generation"].format(
+        topic=topic, central=central, beat=beat, number=number, total=total, words=beat_words(facts, cap, floor),
+        covered=L["prompts"]["beat_covered"].format(text=covered) if covered else "",
+        facts="\n".join(f"- {f}" for f in facts),
+        previous=(L["prompts"]["beat_previous"].format(text=previous) if previous
+                  else L["prompts"]["beat_first"] if opening else L["prompts"]["beat_start"]),
+        upcoming="\n".join(filter(None, [
+            L["prompts"]["beat_upcoming"].format(question=upcoming) if upcoming else L["prompts"]["beat_last"],
+            L["prompts"]["writing_rules_label"].format(rules=rules) if rules else ""])),
+        style=L["target_style"])
+    raw = call_llm(prompt, system_prompt, temperature=0.7, max_tokens=1600)
+    return clean_text(extract_tag(raw, "P") or raw)
+
+
+def choose_hook(topic: str, central: str, candidates: list[str], L: dict) -> str:
+    """La fiche la plus marquante et la plus proche du sujet parmi les premières de chaque étape, ou « » si le modèle n'en choisit pas."""
+    candidates = candidates[:20]
+    if not candidates:
+        return ""
+    listing = "\n".join(f"{i}. {c}" for i, c in enumerate(candidates, 1))
+    raw = call_llm(L["prompts"]["hook_choice"].format(topic=topic, central=central, cards=listing), temperature=0.2, max_tokens=200)
+    found = re.search(r"\[H\]\s*(\d+)", raw)
+    return candidates[int(found[1]) - 1] if found and 1 <= int(found[1]) <= len(candidates) else ""
+
+
+def generate_cold_open(topic: str, central: str, hook: str, body: list[str], L: dict, system_prompt: str) -> str:
+    prompt = L["prompts"]["cold_open"].format(topic=topic, central=central, hook=hook or "-",
+                                              script="\n\n".join(body), style=L["target_style"])
+    raw = call_llm(prompt, system_prompt, temperature=0.8, max_tokens=700)
+    return localize_numbers(clean_text(extract_tag(raw, "I") or raw), L)
+
+
+def generate_closing(topic: str, central: str, ideas: list[dict], L: dict, system_prompt: str, by_part: Optional[list[str]] = None) -> str:
+    """`by_part` : les idées regroupées sous la question de leur partie (format long), pour ne pas prêter à un jeu ce qu'un autre a fait."""
+    points = "\n\n".join(by_part) if by_part else "\n".join(f"- {s['ideas']}" for s in ideas if s.get("ideas"))
+    prompt = L["prompts"]["closing"].format(topic=topic, central=central, key_points=points, style=L["target_style"])
+    raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=700)
+    return localize_numbers(clean_text(extract_tag(raw, "C") or raw), L)
+
+
+def keep_opening(intro: str, body: list[str], L: dict) -> str:
+    """Le corps fait foi, mais la première phrase de l'introduction est l'accroche : elle ne saute jamais."""
+    first, *rest = SENTENCE_END.split(intro.strip(), maxsplit=1)
+    return " ".join(filter(None, [first, drop_repeats_keeping_some(rest[0], body, dedup_reference(L)) if rest else ""]))
+
+
 def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None) -> str:
     """`sources` reçoit la documentation donnée au modèle, pour pouvoir vérifier le texte ensuite."""
     sources = [] if sources is None else sources
@@ -1461,8 +1477,9 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     locale = L.get("locale", "en_US")
     date = format_date(now, format='MMMM yyyy', locale=locale).capitalize()
     wiki_lang = locale.split("_")[0]
-    web_data = get_web_context(topic, current_date=date, fallback=seed_topic or search_keywords(topic), wiki_lang=wiki_lang, topic=topic)
-    # Sans source, le plan serait écrit à l'aveugle et tout l'épisode le suivrait
+    web_data = get_web_context(topic, current_date=date, fallback=seed_topic or search_keywords(topic), wiki_lang=wiki_lang,
+                               topic=topic, max_sources=EPISODE_SOURCES)
+    # Sans source, le fil serait écrit à l'aveugle et tout l'épisode le suivrait
     if web_data == NO_WEB_DATA:
         raise GenerationError(f"Aucune source web pour « {topic} » : génération arrêtée, relancez plus tard")
     sources.append(f"=== {topic} ===\n{web_data}")
@@ -1470,55 +1487,72 @@ def generate_full_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     system_prompt = system_date + L["prompts"]["system_data"].format(context=web_data)
 
     log.info(msgs["generating_outline"])
-    outline = generate_outline(topic, L, system_prompt, seed_topic)
-    questions = [question for question, _, _ in outline]
-    log.debug(f"Outline: {questions}")
-    log.debug(f"Notions par partie : {[points for _, _, points in outline]}")
+    central, hook, beats = generate_angle(topic, web_data, L, system_prompt)
+    log.debug(f"Question centrale : {central}")
+    log.debug(f"Accroche : {hook}")
+    log.debug(f"Étapes : {beats}")
 
-    sections = []
-    processed_sections = []
-
-    # Toute la documentation d'abord : une partie sautée ne doit être annoncée nulle part
-    documented = []
-    gathered: list[str] = []
-    for i, part in enumerate(outline):
-        # L'objectif de chaque partie est fixe, quelle que soit la question posée par le modèle
-        role = L["roles"][i]
-        others = [section for section, _, _, _ in documented] + [q for q, _, _ in outline[i + 1:]]
-        # La première partie présente le sujet : l'épisode ne peut pas s'en passer
-        found = document_section(topic, part, role, others, gathered, web_data, wiki_lang, L, required=not i)
+    # Toute la documentation d'abord : une étape sautée ne doit être annoncée nulle part.
+    # L'accroche appartient à l'introduction, les étapes ne la reprennent pas
+    used: list[str] = [hook] if hook else []
+    documented: list[tuple[str, list[str]]] = []
+    for i, beat in enumerate(beats):
+        found = document_beat(topic, central, beat, used, web_data, wiki_lang, L, system_date + L["prompts"]["system_data"].format(context=web_data), required=not i)
         if not found:
-            log.warning(msgs["skipping_section"].format(section=part[0]))
+            log.warning(msgs["skipping_section"].format(section=beat[0]))
             continue
-        section, own_points, section_data = found
-        sources.append(f"=== {section} ===\n{section_data}")
-        gathered.append(section_data)
-        documented.append((section, own_points, role, section_data))
-    questions = [section for section, _, _, _ in documented]
+        facts, data = found
+        sources.append(f"=== {beat[0]} ===\n{data}")
+        used += facts
+        documented.append((beat[0], facts))
 
-    for i, (section, own_points, role, section_data) in enumerate(documented):
-        other_sections = [q for q in questions if q != section]
-        other_points = ", ".join(points for j, (_, points, _, _) in enumerate(documented) if j != i and points)
-        log.info(msgs["generating_section"].format(i=i + 1, total=len(documented), section=section))
-        section_prompt = system_date + L["prompts"]["system_data"].format(context=section_data)
-        text = generate_section(topic, section, role["goal"], sections, other_sections, L, section_prompt, own_points, other_points)
-        text = drop_repeated_sentences(text, sections, back_reference=dedup_reference(L))
+    # L'accroche promet un événement : une étape doit le raconter, sinon l'épisode ne tient pas sa promesse
+    if hook and "hook_beat" in L["prompts"]:
+        hook_stems = word_stems(hook) - word_stems(topic)
+        covered = any(len(hook_stems & word_stems(" ".join([q, *facts]))) >= HOOK_COVERAGE_STEMS for q, facts in documented)
+        if not covered:
+            subject = " ".join(sorted(proper_nouns(topic))) or topic.split(":")[0].strip()
+            extra = (L["prompts"]["hook_beat"].format(hook=hook.rstrip(".")),
+                     " ".join([subject, *sorted(proper_nouns(hook))])[:200])
+            found = document_beat(topic, central, extra, used, web_data, wiki_lang, L, system_date + L["prompts"]["system_data"].format(context=web_data))
+            if found:
+                log.info(f"Étape ajoutée pour l'accroche : {extra[0]}")
+                sources.append(f"=== {extra[0]} ===\n{found[1]}")
+                used += found[0]
+                documented.insert(min(2, len(documented)), (extra[0], found[0]))
+            else:
+                log.warning("Aucune documentation pour l'événement de l'accroche")
+
+    # Sans accroche valable dans les sources, l'ouverture reprendrait un fait que le corps raconte aussi : on la prend dans les fiches
+    if not hook:
+        hook = choose_hook(topic, central, [facts[0] for _, facts in documented], L)
+        if hook:
+            documented = [(q, [f for f in facts if f != hook] or facts) for q, facts in documented]
+            log.debug(f"Accroche tirée des fiches : {hook}")
+
+    sections: list[str] = []
+    ideas: list[dict] = []
+    for i, (question, facts) in enumerate(documented):
+        log.info(msgs["generating_section"].format(i=i + 1, total=len(documented), section=question))
+        upcoming = documented[i + 1][0] if i + 1 < len(documented) else ""
+        text = generate_beat(topic, central, question, facts, (i + 1, len(documented)), sections[-1].split("\n\n")[-1] if sections else "",
+                             upcoming, hook, L, system_date, covered="\n".join(x["ideas"] for x in ideas)[-MAX_COVERED:])
+        # L'introduction raconte l'accroche : le corps ne la redit pas
+        text = drop_repeated_sentences(text, [*sections, hook] if hook else sections, back_reference=dedup_reference(L)) or text
         sections.append(text)
-        points = resume_section(text, L)
-        processed_sections.append(points)
+        ideas.append(resume_section(text, L))
 
-    # L'intro vient après les parties, pour annoncer leur contenu avec les mêmes chiffres
+    # L'introduction vient après les étapes : elle n'annonce et ne cite que ce qu'elles disent
     log.info(msgs["generating_intro"])
-    intro = generate_intro(topic, questions, sections, L, system_prompt)
-    intro = drop_unsupported_figures(intro, sections, L)
+    intro = generate_cold_open(topic, central, hook, sections, L, system_prompt)
+    intro = drop_unsupported_figures(intro, [*sections, hook], L)
 
     log.info(msgs["generating_conclusion"])
-    conclusion = generate_conclusion(topic, processed_sections, L, system_prompt)
+    conclusion = generate_closing(topic, central, ideas, L, system_prompt)
 
-    # Passe finale : le corps fait foi, l'intro et la conclusion perdent ce qu'il a déjà dit
-    # (la conclusion aussi ce que dit l'intro)
+    # Le corps fait foi : l'introduction et la conclusion perdent ce qu'il a déjà dit
     conclusion = drop_repeats_keeping_some(conclusion, [intro, *sections], dedup_reference(L))
-    intro = drop_repeats_keeping_some(intro, sections, dedup_reference(L))
+    intro = keep_opening(intro, sections, L)
     sections.insert(0, intro)
     sections.append(conclusion)
 
@@ -1860,119 +1894,33 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
     return documented
 
 
-def trim_words(text: str, limit: int = SUBPART_MAX_WORDS) -> str:
-    """Retire les dernières phrases d'un texte trop long."""
-    paragraphs, used = [], 0
-    for paragraph in text.split("\n\n"):
-        kept = []
-        for sentence in SENTENCE_END.split(paragraph.strip()):
-            if used + word_count(sentence) > limit:
-                break
-            kept.append(sentence)
-            used += word_count(sentence)
-        else:
-            paragraphs.append(" ".join(kept))
-            continue
-        paragraphs.append(" ".join(kept))
-        break
-    return "\n\n".join(p for p in paragraphs if p)
-
-
-def merge_paragraphs(text: str, minimum: int = MIN_PARAGRAPH_WORDS) -> str:
-    """Un paragraphe trop court est joint au suivant : les retraits de redites en laissent de tout petits."""
-    blocks: list[str] = []
-    for paragraph in (p.strip() for p in text.split("\n\n") if p.strip()):
-        if blocks and word_count(blocks[-1]) < minimum:
-            blocks[-1] = f"{blocks[-1]} {paragraph}"
-        else:
-            blocks.append(paragraph)
-    if len(blocks) > 1 and word_count(blocks[-1]) < minimum:
-        # Le dernier bloc d'abord retiré : « blocks[-2] = … blocks.pop() » viserait, une fois la liste
-        # raccourcie, le bloc d'avant (doublon et perte de paragraphe), ou n'existerait plus à deux blocs
-        last = blocks.pop()
-        blocks[-1] = f"{blocks[-1]} {last}"
-    return "\n\n".join(blocks)
-
-
-def is_choppy(text: str) -> bool:
-    paragraphs = [p for p in text.split("\n\n") if p.strip()]
-    return len(paragraphs) >= 3 and word_count(text) / len(paragraphs) < MIN_PARAGRAPH_WORDS
-
-
-def smooth_subpart(text: str, section: str, L: dict, system_prompt: str) -> str:
-    """Les retraits de redites et les compléments laissent parfois des paragraphes d'une phrase, des
-    renvois sans objet (« la seconde est… ») : le modèle relie le texte sans y ajouter un fait."""
-    if not is_choppy(text):
-        return merge_paragraphs(text)
-    log.info(L["log_messages"]["smoothing_subpart"].format(section=section))
-    try:
-        raw = call_llm(L["prompts"]["subpart_smooth"].format(section=section, text=text, style=L["target_style"]),
-                       system_prompt, temperature=0.3, max_tokens=1600)
-    except GenerationError:
-        return merge_paragraphs(text)
-    new = clean_text(extract_tag(raw, "P") or "")
-    # Rien de nouveau (aucun nombre), rien de perdu (la longueur reste), et plus de fragments
-    if (not new or numbers(new) - numbers(text) or word_count(new) < word_count(text) * 0.8
-            or word_count(new) > word_count(text) * 1.15 or is_choppy(new)):
-        return merge_paragraphs(text)
-    return new
-
-
-def too_cut(before: str, after: str) -> bool:
-    return word_count(after) < word_count(before) * (1 - MAX_CUT_SHARE)
-
-
-def dedup_subpart(text: str, section: str, previous_texts: list[str], L: dict, system_prompt: str) -> str:
-    """Retire les redites. Un texte trop amputé est réécrit ; si les réécritures le sont aussi,
-    on garde la dernière entière : une redite gêne moins qu'un texte décousu."""
-    back_reference = dedup_reference(L)
-    kept = drop_repeated_sentences(text, previous_texts, CROSS_SUBPART_SHARE, back_reference)
-    for _ in range(REWRITE_TRIES):
-        if not too_cut(text, kept):
-            return kept
-        log.info(L["log_messages"]["rewriting_subpart"].format(section=section))
-        removed = [s for p in text.split("\n\n") for s in SENTENCE_END.split(p.strip()) if s not in kept]
-        prompt = L["prompts"]["subpart_rewrite"].format(
-            section=section, text=kept, removed="\n".join(f"- {s}" for s in removed), style=L["target_style"])
-        raw = call_llm(prompt, system_prompt, temperature=0.5, max_tokens=1600)
-        rewritten = clean_text(extract_tag(raw, "P") or raw)
-        if not rewritten:
-            break
-        text = rewritten
-        kept = drop_repeated_sentences(text, previous_texts, CROSS_SUBPART_SHARE, back_reference)
-    return text if too_cut(text, kept) else kept
-
-
-def expand_subpart(text: str, section: str, previous_texts: list[str], L: dict, system_prompt: str) -> str:
-    """Complète une sous-partie trop courte avec des faits pas encore dits."""
-    for _ in range(EXPAND_TRIES):
-        if word_count(text) >= SUBPART_MIN_WORDS:
-            break
-        prompt = L["prompts"]["subpart_expand"].format(
-            section=section, text=text, missing=SUBPART_MIN_WORDS - word_count(text) + 50, style=L["target_style"])
-        raw = call_llm(prompt, system_prompt, temperature=0.4, max_tokens=1200)
-        more = clean_text(extract_tag(raw, "P") or raw)
-        more = drop_repeated_sentences(more, [*previous_texts, text], CROSS_SUBPART_SHARE, dedup_reference(L))
-        if not more:
-            break
-        text = f"{text}\n\n{more}"
-    return text
-
-
-def generate_transition(previous: str, question: str, part: str, L: dict) -> str:
-    """Quelques mots qui mènent à la suite. `part` : la question de la nouvelle partie, s'il y en a une."""
-    prompt = L["prompts"]["part_transition" if part else "subpart_transition"].format(
-        previous=previous.split("\n\n")[-1], question=question, part=part)
-    raw = call_llm(prompt, temperature=0.5, max_tokens=300)
-    return drop_unsupported_figures(clean_text(extract_tag(raw, "T") or ""), [previous, question, part], L)
-
-
 def log_duration(step: str, since: float, L: dict) -> float:
     """Écrit la durée d'une étape et rend l'heure où la suivante commence."""
     now_ = time.monotonic()
     msgs = L["log_messages"]
     log.info(msgs["step_time"].format(step=msgs[step], minutes=f"{(now_ - since) / 60:.1f}"))
     return now_
+
+
+MIN_PARAGRAPH_WORDS = 30
+
+def merge_short_paragraphs(text: str, minimum: int = MIN_PARAGRAPH_WORDS) -> str:
+    """Rattache à son voisin un paragraphe trop court (une phrase d'enchaînement restée seule) : lue à voix haute, elle ferait une coupure."""
+    merged: list[str] = []
+    carry = ""
+    for paragraph in (p.strip() for p in text.split("\n\n") if p.strip()):
+        if carry:
+            paragraph, carry = f"{carry} {paragraph}", ""
+        if len(paragraph.split()) < minimum:
+            if merged:
+                merged[-1] += " " + paragraph
+            else:
+                carry = paragraph
+        else:
+            merged.append(paragraph)
+    if carry:
+        merged.append(carry)
+    return "\n\n".join(merged)
 
 
 def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None,
@@ -2047,73 +1995,76 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     if cache_hits:
         log.info(msgs["cache_used"].format(count=sum(cache_hits.values())))
 
-    written: list[str] = []
-    summaries: list[dict] = []
-    part_ideas: list[tuple[str, list[str]]] = []  # les idées de chaque partie, sous sa question
-    body: list[str] = []
-    done, total = 0, len(taken)
+    # Les fiches de toutes les sous-parties d'abord : l'accroche de l'épisode est la plus marquante d'entre elles,
+    # et chaque fiche n'est donnée qu'à une seule sous-partie
+    log.info(msgs["generating_content"])
+    system_cards = system_date
+    cards: list[tuple[str, str, list[str], int, str]] = []   # (partie, question, fiches, numéro de partie, consignes de l'auteur)
+    used: list[str] = []
     for part_number, (part_question, role, subparts) in enumerate(plan):
-        earlier = "\n".join(s["ideas"] for s in summaries)[-MAX_COVERED_CHARS:]
-        texts: list[str] = []
-        asked: list[str] = []  # la question de chaque texte gardé
-        prompts: list[str] = []  # et le prompt système, avec sa documentation
-        for i, (section, own_points, data) in enumerate(subparts):
-            done += 1
-            log.info(msgs["generating_section"].format(i=done, total=total, section=section))
-            section_prompt = system_date + L["prompts"]["system_data"].format(context=data)
-            others = [q for q, _, _ in subparts if q != section]
-            other_points = ", ".join(p for j, (_, p, _) in enumerate(subparts) if j != i and p)
-            text = generate_section(topic, section, role["goal"], texts, others, L, section_prompt,
-                                    own_points, other_points, earlier, role.get("rules", ""), define=False)
-            previous = written + texts
-            text = dedup_subpart(text, section, previous, L, section_prompt)
-            text = trim_words(expand_subpart(text, section, previous, L, section_prompt))
-            if not text:
+        for section, own_points, data in subparts:
+            facts = extract_facts(topic, section, data, used[-LONG_USED_FACTS:], L, system_cards, rules=role.get("rules", ""))
+            if len(facts) < MIN_BEAT_FACTS and not (not cards and facts):
+                log.warning(msgs["skipping_section"].format(section=section))
                 continue
-            if word_count(text) < SUBPART_MIN_WORDS:
-                log.warning(msgs["short_subpart"].format(section=section, words=word_count(text)))
-            texts.append(text)
-            asked.append(section)
-            prompts.append(section_prompt)
-        if not texts:
+            if cards and not facts_on_topic(topic, central or topic, section, facts, L):
+                log.warning(f"Fiches hors sujet, sous-partie écartée : {section}")
+                continue
+            used += facts
+            cards.append((part_question, section, facts, part_number, role.get("rules", "")))
+    if not cards:
+        raise GenerationError("Aucune fiche de faits : génération arrêtée")
+    # Dans les deux premières parties, hors la première sous-partie que l'étape 1 raconte déjà : une accroche tirée de la fin de l'épisode ouvrirait la rétrospective au milieu
+    hook = choose_hook(topic, central or topic, [facts[0] for i, (_, _, facts, number, _) in enumerate(cards) if number <= 1 and i > 0] or [facts[0] for _, _, facts, _, _ in cards], L)
+    for i, (part_question, section, facts, part_number, rules) in enumerate(cards):
+        if hook and facts[0] == hook:
+            cards[i] = (part_question, section, facts[1:] or facts, part_number, rules)
+    started = log_duration("time_cards", started, L)
+
+    body: list[str] = []
+    body_part: list[int] = []   # la partie de chaque texte
+    ideas: list[dict] = []
+    part_ideas: dict[str, list[str]] = {}
+    for done, (part_question, section, facts, part_number, rules) in enumerate(cards, 1):
+        log.info(msgs["generating_section"].format(i=done, total=len(cards), section=section))
+        upcoming = cards[done][1] if done < len(cards) else ""
+        # Au début d'une grande partie, le récit annonce son enjeu plutôt qu'une simple suite
+        if done < len(cards) and cards[done][3] != part_number:
+            upcoming = f"{cards[done][0]} {upcoming}"
+        previous = body[-1].split("\n\n")[-1] if body else ""
+        text = generate_beat(topic, central or topic, section, facts, (done, len(cards)), previous, upcoming, hook, L, system_date, rules, LONG_BEAT_CAP, "\n".join(i["ideas"] for i in ideas)[-MAX_COVERED:], LONG_BEAT_FLOOR)
+        text = drop_repeated_sentences(text, [*body, hook] if hook else body, back_reference=dedup_reference(L))
+        if not text:
             continue
+        body.append(text)
+        body_part.append(part_number)
+        idea = resume_section(text, L)
+        ideas.append(idea)
+        part_ideas.setdefault(part_question, []).append(idea["ideas"])
 
-        # La relecture ne doit pas faire repasser une sous-partie sous la longueur demandée
-        reviewed = remove_repeated_passages(texts, L)
-        texts = [new if word_count(new) >= min(SUBPART_MIN_WORDS, word_count(old)) and not too_cut(old, new) else old
-                 for old, new in zip(texts, reviewed)]
-
-        texts = [smooth_subpart(text, section, L, prompt) for text, section, prompt in zip(texts, asked, prompts)]
-
-        # Les transitions viennent après les retraits de redites, qui les prendraient pour telles
-        for i, text in enumerate(texts):
-            if written or i:
-                new_part = part_question if not i else ""
-                link = generate_transition((written + texts[:i])[-1], asked[i], new_part, L)
-                if link:
-                    body.append(link)
-            body.append(text)
-            summaries.append(resume_section(text, L))
-        written += texts
-        part_ideas.append((part_question, [s["ideas"] for s in summaries[-len(texts):]]))
+    # Une relecture par partie : ses sous-parties se recoupent plus que celles de deux parties différentes
+    log.info(msgs.get("removing_repeats", "Removing repeated passages..."))
+    for number in dict.fromkeys(body_part):
+        indexes = [i for i, part in enumerate(body_part) if part == number]
+        if len(indexes) > 1:
+            for i, new in zip(indexes, remove_repeated_passages([body[i] for i in indexes], L)):
+                body[i] = new or body[i]
 
     log.info(msgs["generating_intro"])
     # Les idées sont données par partie : en vrac, le modèle prête à une partie ce qu'une autre a dit
-    ideas = [f"« {question} »\n" + "\n".join(texts) for question, texts in part_ideas]
-    plan_questions = [question for question, _, _ in plan]
-    subject = f"{topic}\n{central}" if central else topic
-    # Sans la documentation : elle fournit à l'introduction et à la conclusion des faits que l'épisode n'a pas dits
-    intro = generate_intro(subject, plan_questions, ideas, L, system_date, "long_intro_generation")
-    intro = drop_unsupported_figures(intro, written, L)
+    summary = [f"« {question} »\n" + "\n".join(texts) for question, texts in part_ideas.items()]
+    intro = generate_cold_open(topic, central or topic, hook, summary, L, system_date)
+    intro = drop_unsupported_figures(intro, [*body, hook], L)
 
     log.info(msgs["generating_conclusion"])
-    conclusion = generate_conclusion(subject, summaries, L, system_date, "long_conclusion_generation")
-    conclusion = drop_repeats_keeping_some(conclusion, [intro, *written], dedup_reference(L))
+    conclusion = generate_closing(topic, central or topic, ideas, L, system_date, summary)
+    conclusion = drop_repeats_keeping_some(conclusion, [intro, *body], dedup_reference(L))
+    intro = keep_opening(intro, body, L)
 
     log_duration("time_writing", started, L)
     log.info(msgs["content_length"].format(words=word_count("\n\n".join([intro, *body, conclusion]))))
     # Les guillemets de code des pages techniques n'ont rien à faire dans un texte lu
-    return "\n\n".join([intro, *body, conclusion]).replace("`", "")
+    return merge_short_paragraphs("\n\n".join([intro, *body, conclusion])).replace("`", "")
 
 # ---------------------------
 # 🧹 Cleaning
@@ -2336,9 +2287,6 @@ def create_podcast(
             log.info(msgs.get("checking_figures", "Checking facts..."))
             # Des centaines de phrases au format long : le contrôle n'y explique que ses refus
             label = "figure_check_brief" if length == "long" else "figure_check"
-            if length == "long":
-                content, defined = add_definitions(content, L)
-                log.info(msgs["definitions_added"].format(count=defined))
             content, changes = fix_figures(content, check_figures(content, sources, L, label), sources, L)
             # Après les corrections, qui lisent aussi des sources étrangères
             content = translate_foreign(content, L)

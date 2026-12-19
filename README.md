@@ -6,11 +6,14 @@ Automatic technical podcast generator in French and English. The script picks a 
 
 ## How it works
 
-1. **Topic generation** — a topic is picked randomly from a pool of topics, then AI generates titles and picks one that web pages confirm (the theme name is used if none is). Titles you type are not checked.
-2. **Outline** — the LLM generates a plan with 4 to 6 distinct sections
-3. **Writing** — the model is given the most relevant passages of a few web articles, searched separately for each thing a section compares, each dated when the page says when it was published (Wikipedia takes over when the search engines return nothing; if the title itself gets no source at all, generation stops rather than outlining blind); when the title contains a proper noun, pages that mention none of them are discarded; when the documentation of a section does not answer its question, it is searched again, then another question is asked, and the section is skipped only if that fails too (the first one is always kept); sections are written one after the other, then the intro (from their text; its sentences quoting a number the sections do not contain are removed) and the conclusion; the outline assigns each section the points only it explains, each section is aware of what was already covered, and sentences that repeat an earlier one almost word for word are removed (unless the next sentence refers back to them)
-4. **Text-to-speech** — the script is converted to `.wav` by `edge-tts` using one of the available voices for the selected language
-5. **Output** — the raw text is always saved to `podcast_text.txt`, audio to `podcast.wav`
+1. **Topic generation** — a topic is picked randomly from a pool of topics, then AI generates titles, each with a different narrative angle (a surprising story, a problem and how it was solved, a belief the facts contradict, a controversy…), and picks one that web pages confirm (the theme name is used if none is). Titles you type are not checked.
+2. **Thread** (short format) — from the web pages found for the title, the model chooses the *thread* of the episode like an editor-in-chief: a central question that makes people curious, a hook (the most concrete and surprising fact of the sources, kept only if its figures are in them) and about five steps, each raising the question the next one answers. A step that strays from the title is discarded.
+3. **Fact cards** — each step is searched separately (Wikipedia takes over when the search engines return nothing; if the title itself gets no source at all, generation stops rather than writing blind). The model extracts self-contained fact cards from the pages; a card containing a number the pages do not contain is dropped, as is a card that repeats one already given to an earlier step. A step with fewer than three cards is searched again, then skipped (the first one is always kept).
+4. **Writing** — each step is written from its fact cards alone, as a story told by one radio narrator (varied rhythm, concrete, no imagined scene), knowing the end of the previous step and the question of the next one, so that the episode flows instead of reading as a list of sections. The introduction is written last and opens on the hook, without a greeting or a list of the parts, then asks the central question; the conclusion answers it. Sentences that repeat an earlier one almost word for word are removed, then the facts are checked against the sources (see `podcast_a_verifier.txt`).
+5. **Text-to-speech** — the script is converted to `.wav` by `edge-tts` using one of the available voices for the selected language
+6. **Output** — the raw text is always saved to `podcast_text.txt`, audio to `podcast.wav`
+
+The long format keeps its own planning (see below) and shares the narrator style.
 
 ---
 
@@ -101,7 +104,7 @@ run.bat --lang en "Containerization in critical environments"
 | `--lang` | Language code (e.g. `fr`, `en`) | Interactive menu |
 | `--theme` | Any theme (it need not be in the language file's list); the model finds a title within it. Ignored if a title is given | Random theme from the list |
 | `--format` | `short` (or `court`): about 10 minutes of audio. `long`: at least three times longer, see below | `short` |
-| `--subparts` | Sub-parts per part for the long format, 1 to 10 | `3` |
+| `--subparts` | Sub-parts per part for the long format, 1 to 10 | `4` |
 | `--plan` | File with your own parts for the long format, see below | Built by the model |
 | `--no-cache` | Ignore the cache of searches and pages and download everything again | Off (cache on) |
 | `--debug` | Also show the `[DEBUG]` log lines | Off |
@@ -109,7 +112,7 @@ run.bat --lang en "Containerization in critical environments"
 
 ### Cache
 
-Search results, downloaded pages and Wikipedia answers are kept for 7 days in the `cache/` folder (ignored by git, expired files are removed at start). Regenerating a podcast on the same subject reuses them instead of searching again; only successes are kept, never a failed search. `--no-cache` ignores it for one run, and deleting the folder empties it.
+Search results, downloaded pages and Wikipedia answers are kept for 7 days in the `cache/` folder (ignored by git, expired files are removed at start). Regenerating a podcast on the same subject reuses them instead of searching again; pages and answers are only kept on success, while a failed search is remembered for 2 hours so the search engines are not asked the same thing again right after refusing it. Searches are spaced by at least 3 seconds and retried at most 3 times (once when the engines seem to block the address). `--no-cache` ignores it for one run, and deleting the folder empties it.
 
 ### Long format
 
@@ -117,7 +120,7 @@ Search results, downloaded pages and Wikipedia answers are kept for 7 days in th
 ./run.sh --lang fr --format long
 ```
 
-The plan is built for the topic, like that of an essay (the short format always follows the same five angles), and each of its parts is checked against what Wikipedia says the topic contains, so that a part of a work does not drift into the rest of it. Its five parts are each split into 3 sub-parts (`--subparts N` changes this number) of 250 to 500 words, joined by transitions, between an introduction that states the central question and the plan, and a conclusion that answers it. Research is wider: the subjects related to the topic that the first pages mention are searched too, and each sub-part has its own search.
+The plan is built for the topic, like that of an essay (the short format always follows the same five angles), and each of its parts is checked against what Wikipedia says the topic contains, so that a part of a work does not drift into the rest of it. Its five parts are each split into 4 sub-parts (`--subparts N` changes this number), each told from its own fact cards in 250 to 550 words as in the short format, then a repeat check per part (the narrator knows the end of the previous sub-part and the question of the next, so no separate transition is written), between an introduction that states the central question and the plan, and a conclusion that answers it. Research is wider: the subjects related to the topic that the first pages mention are searched too, and each sub-part has its own search.
 
 To choose the parts yourself, give a title and a file with one question per line, optionally followed by search keywords and what the part must explain, separated by `|`. Empty lines and lines starting with `#` are ignored. A relative path is read from the project folder. `plan.exemple.txt` is a complete example. The parts are used as written, without any check; the sub-parts are still planned by the model.
 
@@ -129,8 +132,6 @@ To choose the parts yourself, give a title and a file with one question per line
 Qu'est-ce que la doctrine sacrée et comment Thomas d'Aquin prouve-t-il l'existence de Dieu ?
 Comment la Trinité est-elle exposée ? | Thomas d'Aquin Trinité processions relations | Les processions, les relations et les trois Personnes.
 ```
-
-A sub-part that loses a quarter of its words to the removal of repeated sentences is rewritten as a whole.
 
 A sub-part stays shorter when the documentation has nothing more to say (it is logged). The time taken by each step is logged. Generation takes several times longer than the short format.
 
