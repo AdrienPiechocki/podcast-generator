@@ -1189,6 +1189,13 @@ def repeats_neighbour(rewritten: str, doubt: dict) -> bool:
     return False
 
 
+def cites_only_attested_names(sentence: str, sources: list[str]) -> bool:
+    """La phrase nomme-t-elle quelqu'un, et chacun de ses noms propres est-il écrit dans les sources ?"""
+    names = proper_nouns(sentence)
+    text = "\n".join(sources).lower()
+    return bool(names) and all(name.lower() in text for name in names)
+
+
 def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
     """Corrige ou retire les phrases signalées. Retourne le texte et, pour chacune,
     (phrase d'origine, reproche, nouvelle phrase : vide si retirée, None si laissée telle quelle)."""
@@ -1233,8 +1240,10 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
         # Une attribution, une accusation ou une propriété que les sources ne confirment pas ne reste jamais dans l'audio :
         # la laisser « à vérifier à la main » reviendrait à l'affirmer
         claim = L.get("sensitive_claim")
+        # sauf si les noms qu'elle cite figurent tous dans les sources : le contrôle n'a alors lu que le mauvais passage
         if new is None and claim and re.search(claim, sentence, re.IGNORECASE) and not doubt["alone"] \
-                and not (back_reference and re.match(back_reference, doubt["following"])):
+                and not (back_reference and re.match(back_reference, doubt["following"])) \
+                and not cites_only_attested_names(sentence, sources):
             new = ""
         comparison = L.get("comparison")
         if new is None and comparison and re.search(comparison, sentence, re.IGNORECASE) and not doubt["alone"]:
