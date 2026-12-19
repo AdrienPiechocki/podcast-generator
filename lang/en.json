@@ -295,7 +295,8 @@
     "generating_audio": "🎙️ Generating audio...",
     "text_saved": "📄 Text saved: {path}",
     "podcast_done": "✅ Podcast generated!",
-    "removing_repeats": "🗑️ Removing repeated passages..."
+    "removing_repeats": "🗑️ Removing repeated passages...",
+    "time_cards": "Fact cards"
   },
   "angles": [
     "a surprising story told from start to finish",

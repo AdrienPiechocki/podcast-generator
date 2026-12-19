@@ -1993,7 +1993,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     for i, (part_question, section, facts, part_number, rules) in enumerate(cards):
         if hook and facts[0] == hook:
             cards[i] = (part_question, section, facts[1:] or facts, part_number, rules)
-    started = log_duration("time_plan", started, L)
+    started = log_duration("time_cards", started, L)
 
     body: list[str] = []
     ideas: list[dict] = []

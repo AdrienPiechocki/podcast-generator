@@ -296,7 +296,8 @@
     "generating_audio": "🎙️ Génération de l'audio...",
     "text_saved": "📄 Texte sauvegardé : {path}",
     "podcast_done": "✅ Podcast généré !",
-    "removing_repeats": "🗑️ Suppression des redites..."
+    "removing_repeats": "🗑️ Suppression des redites...",
+    "time_cards": "Fiches de faits"
   },
   "angles": [
     "une histoire surprenante racontée de bout en bout",
