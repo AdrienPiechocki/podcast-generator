@@ -6,6 +6,7 @@
   "native_words": "\\b(?:the|of|and|is|are|to|with|that|this|for|from|by|it|be|has|have|their|into)\\b",
   "back_reference": "^(?:He|She|It|They|This|That|These|Those|His|Her|Its|Their|Such|On the other hand|Conversely|By contrast|In contrast)\\b",
   "topic_broad": "\n- This is a long-format episode (almost an hour, five parts): the title covers a broad field that can be told from at least two angles among history, people, issues and uses, never a single component, a single mechanism or a single detail\n- FORBIDDEN for a long format: guides, tutorials, how-to instructions and titles starting with install, use, set up, configure, repair or learn how to; the subject is a field or a phenomenon, not operating a piece of software or a device",
+  "number_bound": "\\b(?:less than|more than|at least|at most|up to|around|about|nearly|almost|under|over|below|above)\\s*",
   "comparison": "\\b(the equivalent|equivalent to|comparable|much (?:more|larger|smaller)|(?:larger|smaller|bigger|longer|shorter) than|(?:two|three|four|ten) times|as (?:large|big|long) as)\\b",
   "source_talk": "\\b(?:the |these |those )?(?:sources?|passages?|provided texts?)\\b|\\bWikipedia page\\b|\\bmentioned in\\b|\\b(?:is|are|was|were|does|do|did)(?: not|n['’]t) (?:mentioned|specified|confirmed|stated|included|documented)|\\bno information\\b",
   "back_reference_inner": "^(?:\\S+\\s+){1,6}?(?:these|those|this)\\s+(?!year|week|episode|podcast|time)",

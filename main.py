@@ -1294,6 +1294,18 @@ def swaps_attested_name(sentence: str, rewritten: str, sources: list[str]) -> bo
     return bool(removed) and bool(names(rewritten) - names(sentence))
 
 
+def loses_number_bound(sentence: str, rewritten: str, L: dict) -> bool:
+    """La réécriture garde un chiffre mais perd sa borne (« inférieur à 15 » devenu « 15 ») : le sens change."""
+    bound = L.get("number_bound")
+    if not bound:
+        return False
+    for found in re.finditer(rf"({bound})(\d[\d  .,]*\d|\d)", sentence, re.IGNORECASE):
+        number = found.group(2)
+        if number in rewritten and found.group(0).lower() not in rewritten.lower():
+            return True
+    return False
+
+
 def repeats_neighbour(rewritten: str, doubt: dict) -> bool:
     """La « correction » redit la phrase d'avant ou d'après : le contrôle a remplacé le fait faux par celui
     d'à côté, et l'auditeur l'entendrait deux fois de suite."""
@@ -1384,7 +1396,7 @@ def fix_figures(content: str, doubts: list[dict], sources: list[str], L: dict) -
             continue
         # Une réécriture qui apporte un chiffre inconnu ou qui s'étale invente à son tour
         elif (rewritten and rewritten != sentence and not numbers(rewritten) - numbers(sentence) - known
-                and len(rewritten) <= 1.5 * len(sentence) + 50):
+                and len(rewritten) <= 1.5 * len(sentence) + 50 and not loses_number_bound(sentence, rewritten, L)):
             new = rewritten
         elif re.search(r"\[OK\]", answer):
             log.debug(f"Fausse alerte : {sentence}")
