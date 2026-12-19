@@ -102,6 +102,8 @@ EPISODE_BEATS = 5
 MIN_BEAT_FACTS = 3
 MAX_BEAT_FACTS = 9
 EPISODE_SOURCES = 5
+# Pages gardées pour documenter chaque étape
+BEAT_SOURCES = 5
 # Deux fiches qui partagent cette part de leurs mots disent la même chose
 SAME_FACT_SHARE = 0.6
 # Longueur d'une étape, en mots (format court, format long)
@@ -589,7 +591,7 @@ def get_web_context(query: str, current_date: str = "", fallback: str = "", defa
         log.warning(f"Aucune source web pour « {query} »")
     return "\n".join(context_parts) if context_parts else default
 
-def get_section_context(query: str, fallback: str, default: str, question: str = "", wiki_lang: str = "", topic: str = "") -> str:
+def get_section_context(query: str, fallback: str, default: str, question: str = "", wiki_lang: str = "", topic: str = "", max_sources: int = MAX_SOURCES) -> str:
     """Documentation d'une partie. Les mots-clés séparés par « ; » donnent une recherche chacun,
     pour que la chose la mieux référencée ne prenne pas toute la place."""
     subjects = [q.strip() for q in query.split(";") if q.strip()][:MAX_SUBJECTS]
@@ -599,7 +601,8 @@ def get_section_context(query: str, fallback: str, default: str, question: str =
         found = "\n".join(c for c in contexts if c)
         if found:
             return found
-    return get_web_context(" ".join(subjects), fallback=fallback, default=default, focus=question, wiki_lang=wiki_lang, topic=topic)
+    return get_web_context(" ".join(subjects), fallback=fallback, default=default, focus=question, wiki_lang=wiki_lang, topic=topic,
+                           max_sources=max_sources)
 
 # ---------------------------
 # 🔧 LLM utilities
@@ -1352,7 +1355,7 @@ def document_beat(topic: str, central: str, beat: tuple[str, str], used: list[st
     Une seconde recherche, plus large, avant d'abandonner."""
     question, query = beat
     subject = " ".join(sorted(proper_nouns(topic))) or topic.split(":")[0].strip()
-    search = dict(wiki_lang=wiki_lang, topic=topic)
+    search = dict(wiki_lang=wiki_lang, topic=topic, max_sources=BEAT_SOURCES)
     data = get_section_context(query, fallback=subject, default=web_data, question=question, **search)
     facts = extract_facts(topic, question, data, used, L, system_prompt)
     if len(facts) < MIN_BEAT_FACTS:
