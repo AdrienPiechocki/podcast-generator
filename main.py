@@ -1902,6 +1902,27 @@ def log_duration(step: str, since: float, L: dict) -> float:
     return now_
 
 
+MIN_PARAGRAPH_WORDS = 30
+
+def merge_short_paragraphs(text: str, minimum: int = MIN_PARAGRAPH_WORDS) -> str:
+    """Rattache à son voisin un paragraphe trop court (une phrase d'enchaînement restée seule) : lue à voix haute, elle ferait une coupure."""
+    merged: list[str] = []
+    carry = ""
+    for paragraph in (p.strip() for p in text.split("\n\n") if p.strip()):
+        if carry:
+            paragraph, carry = f"{carry} {paragraph}", ""
+        if len(paragraph.split()) < minimum:
+            if merged:
+                merged[-1] += " " + paragraph
+            else:
+                carry = paragraph
+        else:
+            merged.append(paragraph)
+    if carry:
+        merged.append(carry)
+    return "\n\n".join(merged)
+
+
 def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Optional[list[str]] = None,
                           parts: Optional[list[tuple[str, str, str]]] = None, subparts: int = SUBPARTS) -> str:
     """Introduction, parties de `subparts` sous-parties reliées par des transitions, conclusion."""
@@ -2043,7 +2064,7 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     log_duration("time_writing", started, L)
     log.info(msgs["content_length"].format(words=word_count("\n\n".join([intro, *body, conclusion]))))
     # Les guillemets de code des pages techniques n'ont rien à faire dans un texte lu
-    return "\n\n".join([intro, *body, conclusion]).replace("`", "")
+    return merge_short_paragraphs("\n\n".join([intro, *body, conclusion])).replace("`", "")
 
 # ---------------------------
 # 🧹 Cleaning
