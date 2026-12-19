@@ -90,6 +90,9 @@ SESSION_KEEP_ALIVE = "10m"
 # Documentation et parties déjà écrites : au-delà de la fenêtre, Ollama coupe sans prévenir
 NUM_CTX = 16384
 MAX_RETRIES = 3
+# Attente maximale d'une réponse d'Ollama (secondes) : au-delà, la requête est abandonnée puis refaite.
+# Sans cela, un modèle qui s'enlise (carte graphique partagée, mémoire saturée) bloque la génération sans un mot.
+LLM_TIMEOUT = float(os.getenv("PODCAST_LLM_TIMEOUT", "600"))
 ARCHIVE_DIR = "podcast_archives"
 LANG_DIR = os.path.join(os.path.dirname(__file__), "lang")
 HISTORY_SIZE = 10
@@ -647,6 +650,8 @@ TOPIC_OPTIONS = {"temperature": 0.9, "top_k": 50}
 class GenerationError(Exception):
     """La génération a échoué : aucun fichier ne doit être produit."""
 
+llm_client = ollama.Client(timeout=LLM_TIMEOUT)
+
 def trim_to_sentence(text: str) -> str:
     """Coupe un texte tronqué après sa dernière phrase complète."""
     end = max(text.rfind(c) for c in ".!?…")
@@ -669,13 +674,13 @@ def call_llm(prompt: str, system_prompt: Optional[str] = None, temperature: floa
             **(extra_options or {}),
         }
         try:
-            response = ollama.chat(model=MODEL, messages=messages, options=options,
+            response = llm_client.chat(model=MODEL, messages=messages, options=options,
                                    keep_alive=SESSION_KEEP_ALIVE, think=False)
             content = response["message"]["content"].strip()
             if not content:
                 raise ValueError("Empty response from model")
         except Exception as e:
-            log.warning(f"Attempt {attempt}/{MAX_RETRIES} failed: {e}")
+            log.warning(f"Attempt {attempt}/{MAX_RETRIES} failed: {type(e).__name__} {e}")
             continue
 
         if response.get("done_reason") != "length":
@@ -691,7 +696,7 @@ def call_llm(prompt: str, system_prompt: Optional[str] = None, temperature: floa
 
 def unload_model() -> None:
     try:
-        ollama.generate(model=MODEL, keep_alive=KEEP_ALIVE)
+        llm_client.generate(model=MODEL, keep_alive=KEEP_ALIVE)
     except Exception as e:
         log.warning(f"Déchargement du modèle impossible : {e}")
 

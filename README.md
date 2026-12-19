@@ -173,6 +173,7 @@ A sub-part stays shorter when the documentation has nothing more to say (it is l
 |----------|---------|------|
 | `PODCAST_MODEL` | `gemma4:26b-a4b-it-qat` | Ollama model |
 | `PODCAST_KEEP_ALIVE` | `0` | How long the model stays loaded once the script is written (`0` = unloaded immediately) |
+| `PODCAST_LLM_TIMEOUT` | `600` | Seconds to wait for one answer from Ollama before giving up and retrying (3 attempts) |
 
 `MAX_RETRIES` (retries on LLM failure, default `3`) can be adjusted in `main.py`.
 
