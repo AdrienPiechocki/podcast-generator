@@ -205,6 +205,16 @@
   "target_style": "Style attendu :\n- Tu es un narrateur de radio qui raconte une histoire vraie à un auditeur curieux, comme à un ami intelligent : chaleureux, direct, précis\n- Le texte est dit à voix haute : des phrases de longueurs très variées (une courte après une longue), une idée par phrase, aucune liste déguisée\n- Tu peux parler à l'auditeur (« vous ») et poser une question avant d'y répondre, une ou deux fois par partie au plus ; jamais d'exclamation\n- Pars du concret que les faits donnent (un chiffre qui frappe, une personne, un objet, un lieu), puis explique le mécanisme. Aucune scène imaginée, aucun effet dramatique inventé : pas d'adjectif ni de détail que les faits n'écrivent pas (« colossal », « fulgurant », « enfer », « mortel ») Un terme technique s'explique en quelques mots, avec une comparaison simple, la première fois qu'il apparaît, sans « c'est-à-dire » à répétition\n- Varie les débuts de phrase. Ne commence pas plusieurs paragraphes par le même mot, jamais par « Imaginez ». Bannis « Il est important de noter », « change la donne » (sous toutes ses formes : « change radicalement la donne », « change tout »), « Il convient de », « Pour conclure, retenez », « Dans ce podcast », « Plongez dans » et les formules creuses (« enjeux multiples », « secteur en pleine mutation ») : dis exactement quoi, qui, comment et pourquoi\n- Uniquement des mots courants et corrects, jamais un mot inventé\n- Terminer sur une phrase complète",
   "voice_model": "en-US-BrianMultilingualNeural",
   "voice_rate": "+8%",
+  "pronunciations": {
+      "GitHub": "guiteub",
+      "GitLab": "guitlab",
+      "ChatGPT": "tchatjipiti",
+      "Wi-Fi": "ouifi",
+      "YouTube": "youtioube",
+      "WhatsApp": "ouatsape",
+      "iOS": "ioesse",
+      "OpenAI": "opeunaïe"
+  },
   "elevenlabs_voice": "ohItIVrXTBI80RrUECOD",
   "fallback": {
     "topic": "Linux : angle historique",
@@ -290,6 +300,8 @@
     "generating_conclusion": "🔚 Génération de la conclusion...",
     "generating_content": "🧠 Génération du contenu...",
     "checking_figures": "🔎 Vérification des faits...",
+    "pronunciation_report_title": "Mots que la voix lit peut-être mal. Si l'un d'eux sonne faux à l'écoute, ajoutez-le à « pronunciations » dans lang/fr.json, avec la graphie à dire.",
+    "pronunciation_report_none": "Aucun mot suspect.",
     "figures_report_title": "Corrections apportées par la vérification des faits. Elle se trompe parfois et laisse passer des erreurs : elle ne remplace pas une relecture.",
     "report_kept": "Laissée telle quelle : à vérifier à la main.",
     "report_removed": "Phrase retirée.",

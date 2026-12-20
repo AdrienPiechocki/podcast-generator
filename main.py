@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import edge_tts
 import elevenlabs_tts
+import subtitles
 import wave
 import re
 import ollama
@@ -1315,6 +1316,36 @@ def figures_report(changes: list[tuple[str, str, Optional[str]]], L: dict) -> st
         lines.append(msgs.get("figures_report_none", "-"))
     return "\n\n".join(lines) + "\n"
 
+# Mots que la voix risque de mal lire : majuscule au milieu (GitHub, iOS), sigle, chiffre collé à des lettres (GPT-4),
+# lettres ou groupes rares en français (w, k, ck, sh, ee, oo, ght)
+SUSPECT_WORD = re.compile(
+    r"\b(?=[\w'’-]*(?:[a-zà-ÿ][A-Z]|[A-Z]{2,}|\d[A-Za-z]|[A-Za-z]\d|(?i:[wk]|ck|sh|(?<!é)ee|oo[lmkdt]|ght)))[A-Za-zÀ-ÿ0-9][\w'’-]*"
+)
+# Un nombre seul, un mot d'une lettre ou un sigle de deux lettres (IA, IP) se lisent sans difficulté
+PLAIN_WORD = re.compile(r"^\d+$|^\w$|^[A-Z]{2}$")
+# L'élision colle « l' », « d' », « qu' »… au mot : « d'ARTEX » est le mot ARTEX
+ELISION = re.compile(r"^(?:[A-Za-zÀ-ÿ]|qu|jusqu|lorsqu|puisqu)['’]")
+
+def pronunciation_report(content: str, L: dict) -> str:
+    """Les mots du texte que la voix lit peut-être mal et que le lexique « pronunciations » ne couvre pas encore,
+    avec leur contexte, pour les ajouter au lexique après écoute."""
+    msgs = L["log_messages"]
+    known = {word.lower() for word in L.get("pronunciations", {})}
+    found: dict[str, list[str]] = {}
+    for match in SUSPECT_WORD.finditer(content):
+        word = ELISION.sub("", match.group().strip("'’-"))
+        if word.lower() in known or PLAIN_WORD.match(word):
+            continue
+        context = " ".join(content[max(0, match.start() - 40):match.end() + 40].split())
+        found.setdefault(word.lower(), (word, []))[1].append(context)
+    lines = [msgs.get("pronunciation_report_title", "Words to check by ear (add them to \"pronunciations\" in the language file if the voice reads them wrong)")]
+    for word, contexts in sorted(found.values(), key=lambda item: (-len(item[1]), item[0].lower())):
+        count = f" ({len(contexts)}×)" if len(contexts) > 1 else ""
+        lines.append(f"- {word}{count} : …{contexts[0]}…")
+    if not found:
+        lines.append(msgs.get("pronunciation_report_none", "-"))
+    return "\n\n".join(lines) + "\n"
+
 # ---------------------------
 # 🧠 Main pipeline
 # ---------------------------
@@ -2217,6 +2248,30 @@ async def generate_audio_and_subs(text, voice, audio_path, srt_path, rate="+0%")
         else:
             f.write(subtitles)
 
+def pronunciation_patterns(L: dict) -> list[tuple[re.Pattern, str, re.Pattern, str]]:
+    """Pour chaque mot du lexique « pronunciations » du fichier de langue :
+    (le mot, sa graphie à dire, cette graphie, le mot). Les voix françaises lisent les mots anglais avec des sons français."""
+    return [(re.compile(rf"\b{re.escape(word)}\b", re.IGNORECASE), said,
+             re.compile(rf"\b{re.escape(said)}\b", re.IGNORECASE), word)
+            for word, said in L.get("pronunciations", {}).items()]
+
+def apply_pronunciations(text: str, L: dict) -> str:
+    for word, said, _, _ in pronunciation_patterns(L):
+        text = word.sub(said, text)
+    return text
+
+def restore_pronunciations(path: str, L: dict) -> None:
+    """Les sous-titres montrent le mot d'origine, pas la graphie faite pour la voix."""
+    patterns = pronunciation_patterns(L)
+    if not patterns:
+        return
+    with open(path, encoding="utf-8") as f:
+        subs = f.read()
+    for _, _, said, word in patterns:
+        subs = said.sub(lambda _: word, subs)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(subs)
+
 def generate_audio_and_subs_elevenlabs(text, lang_data, audio_path, srt_path):
     """Un vrai WAV et un VTT, mais la voix vient d'ElevenLabs."""
     results = elevenlabs_tts.synthesize_all(
@@ -2227,10 +2282,10 @@ def generate_audio_and_subs_elevenlabs(text, lang_data, audio_path, srt_path):
         wav.setsampwidth(2)
         wav.setframerate(elevenlabs_tts.SAMPLE_RATE)
         for pcm, phrases, seconds in results:
-            all_cues += elevenlabs_tts.cues(phrases, offset)
+            all_cues += subtitles.cues(phrases, offset)
             wav.writeframes(pcm)
             offset += seconds
-    elevenlabs_tts.write_vtt(srt_path, all_cues)
+    subtitles.write_vtt(srt_path, all_cues)
 
 # ---------------------------
 # 🎧 Full pipeline
@@ -2292,6 +2347,10 @@ def create_podcast(
 
     def speak():
         log.info(msgs["generating_audio"])
+        voice(apply_pronunciations(content, L))
+        restore_pronunciations(tmp_srt, L)
+
+    def voice(content):
         if elevenlabs_tts.enabled(L):
             try:
                 generate_audio_and_subs_elevenlabs(content, L, tmp_audio, tmp_srt)
@@ -2325,7 +2384,8 @@ def create_podcast(
         os.replace(tmp_text, text_file)
         os.replace(tmp_srt, srt_path)
         records = {"podcast_sources.txt": "\n\n".join(sources),
-                   "podcast_a_verifier.txt": figures_report(changes, L)}
+                   "podcast_a_verifier.txt": figures_report(changes, L),
+                   "podcast_prononciations.txt": pronunciation_report(content, L)}
         for name, record in records.items():
             with open(os.path.join(output_dir, name), "w", encoding="utf-8") as f:
                 f.write(record)

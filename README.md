@@ -144,6 +144,7 @@ A sub-part stays shorter when the documentation has nothing more to say (it is l
 | `podcast.vtt` | Subtitles |
 | `podcast_sources.txt` | Web passages given to the model, to check the script against |
 | `podcast_a_verifier.txt` | Sentences with a fact (figure, name, date, claim) the sources do not confirm, and what was done before the audio was made: rewritten, removed (also when the rewrite would change its subject) or left for you to check. The check misses errors and can change a correct sentence |
+| `podcast_prononciations.txt` | Words the voice may misread and the `pronunciations` lexicon of the language file does not cover yet (mixed case, acronyms, English letter patterns), with their context. Add the ones that sound wrong after listening |
 | `podcast_archives/<date-time>/` | Text, sources and report of each episode. Never cleaned up automatically |
 
 ---
@@ -205,6 +206,7 @@ Languages are defined as JSON files in the `lang/` folder. Any `.json` file plac
    | `voice_model` | voice model for this language |
    | `elevenlabs_voice` / `elevenlabs_speed` | optional, see [ElevenLabs voice](#elevenlabs-voice-optional) |
    | `voice_rate` | optional speaking rate relative to the voice's natural speed (e.g. `"+12%"`; default `"+0%"`) |
+   | `pronunciations` | optional lexicon `{"GitHub": "guiteub"}`: before speech, each word is replaced by a spelling the voice reads correctly (foreign words are read with the sounds of the language). The subtitles keep the original word |
    | `fallback` | Default title and outline used when the model's answer cannot be parsed |
    | `prompts` | All LLM prompt templates (see below) |
    | `log_messages` | Console messages displayed during generation |
