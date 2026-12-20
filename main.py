@@ -478,6 +478,10 @@ failed_searches = 0  # d'affilée
 SEARCH_BREAKER_AFTER = 3
 SEARCH_BREAKER_SECONDS = 600
 engines_paused_until = 0.0
+# Format long : une fois la documentation du sujet trouvée, des moteurs suspendus n'annulent plus l'épisode.
+# Le cache, Wikipédia et les pages déjà réunies suffisent souvent ; l'épisode n'est annulé que si rien ne tient
+degraded_search_allowed = False
+search_degraded = False
 # Code de sortie d'un podcast annulé parce que les moteurs sont suspendus (EX_TEMPFAIL : à retenter plus tard).
 # La radio le reconnaît et prévient l'utilisateur
 SEARCH_SUSPENDED_EXIT = 75
@@ -537,6 +541,11 @@ def search_web(query: str) -> list[dict]:
     if failed_searches >= SEARCH_BREAKER_AFTER:
         engines_paused_until = time.time() + SEARCH_BREAKER_SECONDS
         log.warning(f"Moteurs de recherche suspendus {SEARCH_BREAKER_SECONDS // 60} min après {failed_searches} échecs d'affilée")
+        if degraded_search_allowed:
+            global search_degraded
+            search_degraded = True
+            log.warning("La génération continue avec le cache, Wikipédia et les pages déjà trouvées")
+            return []
         raise SearchSuspended(f"Les moteurs de recherche refusent cette adresse ({failed_searches} échecs d'affilée)")
     return []
 
@@ -1978,6 +1987,8 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     if web_data == NO_WEB_DATA:
         raise GenerationError(f"Aucune source web pour « {topic} » : génération arrêtée, relancez plus tard")
     web_data = merge_pages(web_data)
+    global degraded_search_allowed
+    degraded_search_allowed = True
     system_date = L["prompts"]["system_date"].format(date=date)
     system_prompt = system_date + L["prompts"]["system_data"].format(context=web_data)
 
@@ -2029,7 +2040,11 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
             record(sub, split_pages(data))
         plan.append((part[0], role, subparts))
     if not plan:
+        if search_degraded:
+            raise SearchSuspended("Les moteurs de recherche refusent cette adresse et le cache ne suffit pas")
         raise GenerationError("Aucune sous-partie documentée : génération arrêtée")
+    if search_degraded:
+        log.warning(f"Moteurs suspendus pendant la recherche : {len(plan)} parties documentées sur {len(outline)}")
     started = log_duration("time_plan", started, L)
     if cache_hits:
         log.info(msgs["cache_used"].format(count=sum(cache_hits.values())))
