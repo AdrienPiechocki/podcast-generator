@@ -1403,17 +1403,26 @@ def extract_facts(topic: str, beat: str, documentation: str, used: list[str], L:
                                                    rules=L["prompts"]["fact_rules"].format(rules=rules) if rules and "fact_rules" in L["prompts"] else ""),
                    system_prompt, temperature=0.2, max_tokens=1600)
     facts: list[str] = []
-    for card in extract_tag_list(raw, "F"):
+    proposed = extract_tag_list(raw, "F")
+    dropped = {"courtes": 0, "chiffre": 0, "doublon": 0}
+    for card in proposed:
         card = clean_text(card).lstrip("*-• ").strip()
         if len(card.split()) < 5:
+            dropped["courtes"] += 1
             continue
         if not supported(card, f"{documentation}\n{known}"):
             log.debug(f"Fiche écartée, un nombre n'est pas dans la documentation : {card}")
+            dropped["chiffre"] += 1
             continue
         stems = word_stems(card)
         if any(len(stems & other) / max(1, len(stems | other)) >= SAME_FACT_SHARE for other in map(word_stems, [*used, *facts])):
+            log.debug(f"Fiche écartée, déjà dite : {card}")
+            dropped["doublon"] += 1
             continue
         facts.append(card)
+    log.debug(f"Fiches pour « {beat} » : {len(proposed)} proposées, {len(facts)} gardées "
+              f"(écartées : {dropped['courtes']} trop courtes, {dropped['chiffre']} chiffre inventé, {dropped['doublon']} doublon)"
+              + ("" if proposed else f" ; réponse sans fiche : {raw[:200]!r}"))
     return facts[:MAX_BEAT_FACTS]
 
 

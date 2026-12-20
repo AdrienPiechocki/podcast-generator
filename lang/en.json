@@ -261,7 +261,7 @@
     "beat_covered": "Notions already explained to the listener in the previous parts (do not explain them again, use the word as is):\n<<<\n{text}\n>>>",
     "facts_check": "Episode subject: {topic}\nCentral question: {central}\nPart: {beat}\n\nFacts found for this part:\n{facts}\n\nDo these facts talk about the episode's subject itself and help answer its central question? They do not if they are about a neighbouring field (for example Windows virtualization or graphics cards for an episode on console emulation latency) or about a homonym. Explain in one sentence, then finish with [YES] or [NO].",
     "hook_beat": "What really happened in this case: {hook}?",
-    "fact_rules": "Plan author's instructions for this part: {rules}\nPick no fact that goes against them (\"without detailing the lore\": drop facts about the plot, characters, gods and places of the fictional universe, keep what is about the game itself).\n"
+    "fact_rules": "Plan author's instructions for this part: {rules}\nPick no fact that goes against them (\"without detailing the lore\": drop facts that narrate the plot or the in-universe history of characters, gods and places; keep what is about the game itself, including how a place is designed, built or traversed: a region's architecture, its level design, a journal or hint system are about the game, not the lore).\n"
   },
   "log_messages": {
     "subpart_strays": "↩️ Sub-part dropped, it strays from its part: {section}",

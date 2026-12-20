@@ -274,7 +274,7 @@
     "beat_covered": "Notions déjà expliquées à l'auditeur dans les parties précédentes (ne les réexplique pas, emploie le mot tel quel) :\n<<<\n{text}\n>>>",
     "facts_check": "Sujet de l'épisode : {topic}\nQuestion centrale : {central}\nPartie : {beat}\n\nFaits trouvés pour cette partie :\n{facts}\n\nCes faits parlent-ils du sujet de l'épisode lui-même et aident-ils à répondre à sa question centrale ? Ils n'en parlent pas s'ils portent sur un domaine voisin (par exemple la virtualisation de Windows ou les cartes graphiques pour un épisode sur la latence de l'émulation de consoles) ou sur un homonyme. Explique en une phrase, puis termine par [OUI] ou [NON].",
     "hook_beat": "Que s'est-il réellement passé dans cette affaire : {hook} ?",
-    "fact_rules": "Consignes de l'auteur du plan pour cette partie : {rules}\nNe relève aucun fait qui irait contre elles (« sans détailler le Lore » : écarte les faits sur l'intrigue, les personnages, les dieux et les lieux de l'univers fictif, garde ce qui parle du jeu lui-même).\n"
+    "fact_rules": "Consignes de l'auteur du plan pour cette partie : {rules}\nNe relève aucun fait qui irait contre elles (« sans détailler le Lore » : écarte les faits qui racontent l'intrigue, l'histoire des personnages, des dieux et des lieux de l'univers fictif ; garde ce qui parle du jeu lui-même, y compris la façon dont un lieu est conçu, construit ou parcouru : l'architecture d'une région, son level design, un système de journal ou d'indications relèvent du jeu, pas du lore).\n"
   },
   "log_messages": {
     "subpart_strays": "↩️ Sous-partie écartée, elle s'écarte de la partie : {section}",
