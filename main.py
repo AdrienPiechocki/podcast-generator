@@ -2060,6 +2060,16 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     for part_number, (part_question, role, subparts) in enumerate(plan):
         for section, own_points, data in subparts:
             facts = extract_facts(topic, section, data, used[-LONG_USED_FACTS:], L, system_cards, rules=role.get("rules", ""))
+            if len(facts) < MIN_BEAT_FACTS:
+                # Les pages de la partie ne couvrent pas cette sous-partie : une recherche qui lui est propre, comme au format court
+                subject = " ".join(sorted(proper_nouns(topic))) or topic.split(":")[0].strip()
+                more = get_web_context(f"{subject} {search_keywords(section)}", default="", focus=section, wiki_lang=wiki_lang,
+                                       topic=topic, max_sources=BEAT_SOURCES)
+                if more:
+                    data = merge_pages(more, data)
+                    facts = extract_facts(topic, section, data, used[-LONG_USED_FACTS:], L, system_cards, rules=role.get("rules", ""))
+                    if len(facts) >= MIN_BEAT_FACTS:
+                        record(section, split_pages(more))
             if len(facts) < MIN_BEAT_FACTS and not (not cards and facts):
                 log.warning(msgs["skipping_section"].format(section=section))
                 continue
