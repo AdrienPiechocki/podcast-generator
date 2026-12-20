@@ -2072,7 +2072,8 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
             facts = extract_facts(topic, section, data, used[-LONG_USED_FACTS:], L, system_cards, rules=role.get("rules", ""))
             if len(facts) < MIN_BEAT_FACTS:
                 # Les pages de la partie ne couvrent pas cette sous-partie : une recherche qui lui est propre, comme au format court
-                subject = " ".join(sorted(proper_nouns(topic))) or topic.split(":")[0].strip()
+                # Les mots-clés de la partie (« Elder Scrolls Arena ») : le titre seul ramènerait des pages sur toute la saga
+                subject = role.get("search") or " ".join(sorted(proper_nouns(topic))) or topic.split(":")[0].strip()
                 more = get_web_context(f"{subject} {search_keywords(section)}", default="", focus=section, wiki_lang=wiki_lang,
                                        topic=topic, max_sources=BEAT_SOURCES)
                 if more:
