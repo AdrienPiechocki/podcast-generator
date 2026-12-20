@@ -1487,7 +1487,9 @@ def generate_beat(topic: str, central: str, beat: str, facts: list[str], positio
 
 def choose_hook(topic: str, central: str, candidates: list[str], L: dict) -> str:
     """La fiche la plus marquante et la plus proche du sujet parmi les premières de chaque étape, ou « » si le modèle n'en choisit pas."""
-    candidates = candidates[:20]
+    # Répartis sur tout l'épisode : les vingt premiers ne viendraient que de ses premières parties
+    if len(candidates) > 20:
+        candidates = [candidates[i * len(candidates) // 20] for i in range(20)]
     if not candidates:
         return ""
     listing = "\n".join(f"{i}. {c}" for i, c in enumerate(candidates, 1))
@@ -2068,8 +2070,8 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
             cards.append((part_question, section, facts, part_number, role.get("rules", "")))
     if not cards:
         raise GenerationError("Aucune fiche de faits : génération arrêtée")
-    # Dans les deux premières parties, hors la première sous-partie que l'étape 1 raconte déjà : une accroche tirée de la fin de l'épisode ouvrirait la rétrospective au milieu
-    hook = choose_hook(topic, central or topic, [facts[0] for i, (_, _, facts, number, _) in enumerate(cards) if number <= 1 and i > 0] or [facts[0] for _, _, facts, _, _ in cards], L)
+    # Dans toutes les parties, hors la première sous-partie que l'étape 1 raconte déjà : l'ouverture doit embrasser l'ensemble de l'épisode, pas seulement son début
+    hook = choose_hook(topic, central or topic, [facts[0] for i, (_, _, facts, number, _) in enumerate(cards) if i > 0] or [facts[0] for _, _, facts, _, _ in cards], L)
     for i, (part_question, section, facts, part_number, rules) in enumerate(cards):
         if hook and facts[0] == hook:
             cards[i] = (part_question, section, facts[1:] or facts, part_number, rules)
