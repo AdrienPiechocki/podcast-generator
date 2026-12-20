@@ -1923,7 +1923,8 @@ def plan_subparts(topic: str, part: tuple[str, str, str], role: dict, other_part
             if check_strays and not subpart_serves_part(sub, question, role["goal"], topic, L):
                 log.info(L["log_messages"]["subpart_strays"].format(section=sub))
                 continue
-            if same_asked(sub, [d[0] for d in documented], role["goal"], L):
+            # Avec un plan fourni : le juge rapprochait des sous-parties qui traitent deux éléments différents de l'objectif
+            if check_strays and same_asked(sub, [d[0] for d in documented], role["goal"], L):
                 log.info(L["log_messages"]["subpart_same_asked"].format(section=sub))
                 continue
             # Les pages de la partie qui répondent le mieux ; une recherche propre seulement si presque aucune ne
