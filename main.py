@@ -1454,18 +1454,22 @@ def beat_words(facts: list[str], cap: int, floor: int = 120) -> str:
 
 
 def generate_beat(topic: str, central: str, beat: str, facts: list[str], position: tuple[int, int], previous: str,
-                  upcoming: str, opening: str, L: dict, system_prompt: str, rules: str = "", cap: int = BEAT_CAP, covered: str = "", floor: int = 120) -> str:
+                  upcoming: str, opening: str, L: dict, system_prompt: str, rules: str = "", cap: int = BEAT_CAP, covered: str = "", floor: int = 120,
+                  part_end: bool = False, part_start: str = "") -> str:
     """Une étape du récit, écrite à partir de ses seules fiches. `previous` : ce qui vient d'être dit,
-    `upcoming` : l'étape suivante, `opening` : l'accroche que l'introduction racontera."""
+    `upcoming` : l'étape suivante, `opening` : l'accroche que l'introduction racontera.
+    `part_end` : l'étape clôt une grande partie ; `part_start` : l'étape ouvre la grande partie qui répond à cette question.
+    Ces frontières reçoivent une transition marquée, là où les sous-parties d'une même partie s'enchaînent sans rupture."""
     number, total = position
     prompt = L["prompts"]["beat_generation"].format(
         topic=topic, central=central, beat=beat, number=number, total=total, words=beat_words(facts, cap, floor),
         covered=L["prompts"]["beat_covered"].format(text=covered) if covered else "",
         facts="\n".join(f"- {f}" for f in facts),
-        previous=(L["prompts"]["beat_previous"].format(text=previous) if previous
+        previous=(L["prompts"]["beat_previous_part"].format(text=previous, question=part_start) if previous and part_start
+                  else L["prompts"]["beat_previous"].format(text=previous) if previous
                   else L["prompts"]["beat_first"] if opening else L["prompts"]["beat_start"]),
         upcoming="\n".join(filter(None, [
-            L["prompts"]["beat_upcoming"].format(question=upcoming) if upcoming else L["prompts"]["beat_last"],
+            (L["prompts"]["beat_upcoming_part"] if part_end else L["prompts"]["beat_upcoming"]).format(question=upcoming) if upcoming else L["prompts"]["beat_last"],
             L["prompts"]["writing_rules_label"].format(rules=rules) if rules else ""])),
         style=L["target_style"])
     raw = call_llm(prompt, system_prompt, temperature=0.7, max_tokens=1600)
@@ -2063,11 +2067,15 @@ def generate_long_content(topic: str, L: dict, seed_topic: str = "", sources: Op
     for done, (part_question, section, facts, part_number, rules) in enumerate(cards, 1):
         log.info(msgs["generating_section"].format(i=done, total=len(cards), section=section))
         upcoming = cards[done][1] if done < len(cards) else ""
+        # Entre deux grandes parties, la transition est marquée : la fin de l'une clôt son chapitre, le début de l'autre ouvre le sien
+        part_end = done < len(cards) and cards[done][3] != part_number
+        part_start = part_question if done > 1 and cards[done - 2][3] != part_number else ""
         # Au début d'une grande partie, le récit annonce son enjeu plutôt qu'une simple suite
-        if done < len(cards) and cards[done][3] != part_number:
+        if part_end:
             upcoming = f"{cards[done][0]} {upcoming}"
         previous = body[-1].split("\n\n")[-1] if body else ""
-        text = generate_beat(topic, central or topic, section, facts, (done, len(cards)), previous, upcoming, hook, L, system_date, rules, LONG_BEAT_CAP, "\n".join(i["ideas"] for i in ideas)[-MAX_COVERED:], LONG_BEAT_FLOOR)
+        text = generate_beat(topic, central or topic, section, facts, (done, len(cards)), previous, upcoming, hook, L, system_date, rules, LONG_BEAT_CAP, "\n".join(i["ideas"] for i in ideas)[-MAX_COVERED:], LONG_BEAT_FLOOR,
+                             part_end=part_end, part_start=part_start)
         text = drop_repeated_sentences(text, [*body, hook] if hook else body, back_reference=dedup_reference(L))
         if not text:
             continue
