@@ -108,6 +108,8 @@ run.bat --lang en "Containerization in critical environments"
 | `--plan` | File with your own parts for the long format, see below | Built by the model |
 | `--no-cache` | Ignore the cache of searches and pages and download everything again | Off (cache on) |
 | `--debug` | Also show the `[DEBUG]` log lines | Off |
+| `--lexicon FILE` | Pronunciation lexicon (JSON `{"word": "spelling to say"}`) used instead of the `pronunciations` of the language file | Language file |
+| `--speak FILE` | Only redo the audio and subtitles of an already written podcast (a `podcast_text.txt`: `LANG`/`TOPIC` lines, a blank line, the text), e.g. after changing the lexicon. The text is not touched | Off |
 | `-h`, `--help` | Show the help and exit | |
 
 ### Cache

@@ -2264,6 +2264,48 @@ def restore_pronunciations(path: str, L: dict) -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(subs)
 
+def read_lexicon(path: str) -> dict[str, str]:
+    """Un lexique de prononciation {mot: graphie à dire} dans un fichier JSON, qui remplace celui du fichier de langue."""
+    with open(path, encoding="utf-8") as f:
+        words = json.load(f)
+    if not isinstance(words, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in words.items()):
+        raise ValueError("un objet JSON {mot: graphie} est attendu")
+    return {k: v for k, v in words.items() if k and v}
+
+def speak_content(content: str, L: dict, audio_path: str, srt_path: str) -> None:
+    """L'audio et les sous-titres d'un texte, avec le lexique de prononciation."""
+    log.info(L["log_messages"]["generating_audio"])
+    asyncio.run(generate_audio_and_subs(apply_pronunciations(content, L), L["voice_model"], audio_path, srt_path, L.get("voice_rate", "+0%")))
+    restore_pronunciations(srt_path, L)
+
+def respeak(text_path: str, lang: Optional[str], lexicon: Optional[str]) -> None:
+    """Refait seulement l'audio et les sous-titres d'un podcast déjà écrit (fichier « LANG: … / TOPIC: … » puis le texte),
+    par exemple après un changement du lexique de prononciation. Le texte n'est pas touché."""
+    with open(text_path, encoding="utf-8") as f:
+        header, _, content = f.read().partition("\n\n")
+    content = content.strip()
+    stated = re.search(r"^LANG:\s*(\w+)", header, re.MULTILINE)
+    lang = (lang or (stated.group(1) if stated else "")).lower()
+    if lang not in scan_languages():
+        raise GenerationError(f"Langue inconnue : « {lang} »")
+    if not content:
+        raise GenerationError(f"Aucun texte dans {text_path}")
+    L = load_lang(lang)
+    if lexicon:
+        L["pronunciations"] = read_lexicon(lexicon)
+    output_dir = "/app/output" if os.path.isdir("/app/output") else "."
+    tmp_audio, tmp_srt = (os.path.join(output_dir, f"podcast.tmp.{ext}") for ext in ("wav", "vtt"))
+    try:
+        speak_content(content, L, tmp_audio, tmp_srt)
+        os.replace(tmp_srt, os.path.join(output_dir, "podcast.vtt"))
+        # Le .wav en dernier : sa présence signale que tout est prêt
+        os.replace(tmp_audio, os.path.join(output_dir, "podcast.wav"))
+    finally:
+        for path in (tmp_audio, tmp_srt):
+            if os.path.exists(path):
+                os.remove(path)
+    log.info(L["log_messages"]["podcast_done"].format(path=os.path.join(output_dir, "podcast.wav")))
+
 # ---------------------------
 # 🎧 Full pipeline
 # ---------------------------
@@ -2274,6 +2316,7 @@ def create_podcast(
     length: str = "short",
     parts: Optional[list[tuple[str, str, str]]] = None,
     subparts: int = SUBPARTS,
+    lexicon: Optional[str] = None,
 ):
     available = scan_languages()
 
@@ -2290,6 +2333,8 @@ def create_podcast(
         lang = fallback
 
     L = load_lang(lang)
+    if lexicon:
+        L["pronunciations"] = read_lexicon(lexicon)
     msgs = L["log_messages"]
     log.info(msgs["language_selected"])
 
@@ -2323,9 +2368,7 @@ def create_podcast(
     tmp_text, tmp_audio, tmp_srt = (os.path.join(output_dir, f"podcast.tmp.{ext}") for ext in ("txt", "wav", "vtt"))
 
     def speak():
-        log.info(msgs["generating_audio"])
-        asyncio.run(generate_audio_and_subs(apply_pronunciations(content, L), L["voice_model"], tmp_audio, tmp_srt, L.get("voice_rate", "+0%")))
-        restore_pronunciations(tmp_srt, L)
+        speak_content(content, L, tmp_audio, tmp_srt)
 
     try:
         # La vérification corrige le texte : la voix vient après. Elle libère aussi le modèle.
@@ -2390,7 +2433,8 @@ def _pop_arg(args: list, flag: str) -> tuple[Optional[str], list]:
     return None, args
 
 
-HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [--format FORMAT] [--subparts N] [--plan FILE] [--no-cache] [--debug] [TITLE]
+HELP_TEXT = """Usage: ./run.sh [--lang LANG] [--theme THEME] [--format FORMAT] [--subparts N] [--plan FILE] [--no-cache] [--debug] [--lexicon FILE] [TITLE]
+       ./run.sh --speak FILE [--lang LANG] [--lexicon FILE]
        run.bat [--lang LANG] [--theme THEME] [--format FORMAT] [--subparts N] [--plan FILE] [--no-cache] [--debug] [TITLE]
 
 Generate a podcast (script, audio and subtitles) on a given topic.
@@ -2416,6 +2460,11 @@ Options:
   --no-cache     Ignore the cache of searches and pages (kept 7 days in
                  the cache folder) and download everything again.
   --debug        Also show the [DEBUG] log lines.
+  --lexicon FILE Pronunciation lexicon (JSON {"word": "spelling to say"}, a trailing
+                 * makes a prefix: "cyber*") used instead of the language file's.
+  --speak FILE   Only redo the audio and subtitles of an already written podcast
+                 (a podcast_text.txt: LANG/TOPIC lines, a blank line, the text),
+                 for example after changing the lexicon. The text is left as is.
   -h, --help     Show this help and exit.
 
 Examples:
@@ -2444,6 +2493,26 @@ if __name__ == "__main__":
     prune_cache()
 
     lang_arg,  args = _pop_arg(args, "--lang")
+
+    had_lexicon = "--lexicon" in args
+    lexicon_arg, args = _pop_arg(args, "--lexicon")
+    if had_lexicon:
+        try:
+            read_lexicon(lexicon_arg or "")
+        except (OSError, ValueError) as e:
+            sys.exit(f"--lexicon : fichier illisible ({e})")
+
+    had_speak = "--speak" in args
+    speak_arg, args = _pop_arg(args, "--speak")
+    if had_speak:
+        if not speak_arg or args:
+            sys.exit("--speak demande un fichier de texte, et rien d'autre que --lang et --lexicon")
+        try:
+            respeak(speak_arg, lang_arg, lexicon_arg)
+        except (OSError, GenerationError, ValueError) as e:
+            log.error(f"Audio non refait : {e}")
+            sys.exit(1)
+        sys.exit(0)
 
     theme_arg, args = _pop_arg(args, "--theme")
 
@@ -2484,7 +2553,7 @@ if __name__ == "__main__":
         leftover = " ".join(args)
 
     try:
-        create_podcast(topic=(leftover if args else None), lang=lang_arg, theme=theme_arg, length=length, parts=parts, subparts=subparts)
+        create_podcast(topic=(leftover if args else None), lang=lang_arg, theme=theme_arg, length=length, parts=parts, subparts=subparts, lexicon=lexicon_arg)
     except SearchSuspended as e:
         log.error(f"Podcast annulé : {e}. Réessayez plus tard, ou depuis une autre adresse")
         sys.exit(SEARCH_SUSPENDED_EXIT)
