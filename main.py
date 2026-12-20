@@ -1312,10 +1312,11 @@ def pronunciation_report(content: str, L: dict) -> str:
     avec leur contexte, pour les ajouter au lexique après écoute."""
     msgs = L["log_messages"]
     known = {word.lower() for word in L.get("pronunciations", {})}
+    prefixes = tuple(word[:-1].lower() for word in L.get("pronunciations", {}) if word.endswith("*"))
     found: dict[str, list[str]] = {}
     for match in SUSPECT_WORD.finditer(content):
         word = ELISION.sub("", match.group().strip("'’-"))
-        if word.lower() in known or PLAIN_WORD.match(word):
+        if word.lower() in known or word.lower().startswith(prefixes) or PLAIN_WORD.match(word):
             continue
         context = " ".join(content[max(0, match.start() - 40):match.end() + 40].split())
         found.setdefault(word.lower(), (word, []))[1].append(context)
@@ -2229,27 +2230,37 @@ async def generate_audio_and_subs(text, voice, audio_path, srt_path, rate="+0%")
         else:
             f.write(subtitles)
 
-def pronunciation_patterns(L: dict) -> list[tuple[re.Pattern, str, re.Pattern, str]]:
-    """Pour chaque mot du lexique « pronunciations » du fichier de langue :
-    (le mot, sa graphie à dire, cette graphie, le mot). Les voix françaises lisent les mots anglais avec des sons français."""
-    return [(re.compile(rf"\b{re.escape(word)}\b", re.IGNORECASE), said,
-             re.compile(rf"\b{re.escape(said)}\b", re.IGNORECASE), word)
-            for word, said in L.get("pronunciations", {}).items()]
+def pronunciation_rules(L: dict) -> list[tuple]:
+    """Les règles du lexique « pronunciations » du fichier de langue (les voix lisent les mots étrangers avec les sons
+    de leur langue). « GitHub »: « guiteub » remplace le mot entier ; « cyber* »: « saïbère- » remplace le début des mots
+    (cybersécurité, cyberattaques), la majuscule du mot étant gardée. Chaque règle : (mot, remplacement, graphie dite, retour)."""
+    rules = []
+    for word, said in L.get("pronunciations", {}).items():
+        if word.endswith("*"):
+            prefix = word[:-1]
+            rules.append((re.compile(rf"\b{re.escape(prefix)}(?=\w)", re.IGNORECASE),
+                          lambda m, said=said: said[0].upper() + said[1:] if m.group()[0].isupper() else said,
+                          re.compile(rf"\b{re.escape(said)}(?=\w)", re.IGNORECASE),
+                          lambda m, prefix=prefix: prefix[0].upper() + prefix[1:] if m.group()[0].isupper() else prefix))
+        else:
+            rules.append((re.compile(rf"\b{re.escape(word)}\b", re.IGNORECASE), lambda _, said=said: said,
+                          re.compile(rf"\b{re.escape(said)}\b", re.IGNORECASE), lambda _, word=word: word))
+    return rules
 
 def apply_pronunciations(text: str, L: dict) -> str:
-    for word, said, _, _ in pronunciation_patterns(L):
+    for word, said, _, _ in pronunciation_rules(L):
         text = word.sub(said, text)
     return text
 
 def restore_pronunciations(path: str, L: dict) -> None:
     """Les sous-titres montrent le mot d'origine, pas la graphie faite pour la voix."""
-    patterns = pronunciation_patterns(L)
-    if not patterns:
+    rules = pronunciation_rules(L)
+    if not rules:
         return
     with open(path, encoding="utf-8") as f:
         subs = f.read()
-    for _, _, said, word in patterns:
-        subs = said.sub(lambda _: word, subs)
+    for _, _, said, word in rules:
+        subs = said.sub(word, subs)
     with open(path, "w", encoding="utf-8") as f:
         f.write(subs)
 

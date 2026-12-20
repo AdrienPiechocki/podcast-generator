@@ -213,7 +213,9 @@
       "YouTube": "youtioube",
       "WhatsApp": "ouatsape",
       "iOS": "ioesse",
-      "OpenAI": "opeunaïe"
+      "OpenAI": "opeunaïe",
+    "cyber*": "sibère-",
+    "cyber": "sibère"
   },
   "fallback": {
     "topic": "Linux : angle historique",
