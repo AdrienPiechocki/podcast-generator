@@ -1,6 +1,6 @@
 # 🎙️ Podcast Generator
 
-Automatic technical podcast generator in French and English. The script picks a topic, writes a full script via a local LLM, then synthesizes it to audio with ElevenLabs (if configured) or EdgeTTS.
+Automatic technical podcast generator in French and English. The script picks a topic, writes a full script via a local LLM, then synthesizes it to audio with EdgeTTS.
 
 ---
 
@@ -10,7 +10,7 @@ Automatic technical podcast generator in French and English. The script picks a 
 2. **Thread** (short format) — from the web pages found for the title, the model chooses the *thread* of the episode like an editor-in-chief: a central question that makes people curious, a hook (the most concrete and surprising fact of the sources, kept only if its figures are in them) and about five steps, each raising the question the next one answers. A step that strays from the title is discarded.
 3. **Fact cards** — each step is searched separately (Wikipedia takes over when the search engines return nothing; if the title itself gets no source at all, generation stops rather than writing blind). The model extracts self-contained fact cards from the pages; a card containing a number the pages do not contain is dropped, as is a card that repeats one already given to an earlier step. A step with fewer than three cards is searched again, then skipped (the first one is always kept).
 4. **Writing** — each step is written from its fact cards alone, as a story told by one radio narrator (varied rhythm, concrete, no imagined scene), knowing the end of the previous step and the question of the next one, so that the episode flows instead of reading as a list of sections. The introduction is written last and opens on the hook, without a greeting or a list of the parts, then asks the central question; the conclusion answers it. Sentences that repeat an earlier one almost word for word are removed, then the facts are checked against the sources (see `podcast_a_verifier.txt`).
-5. **Text-to-speech** — the script is converted to `.wav` by ElevenLabs or `edge-tts` (fallback) using one of the available voices for the selected language
+5. **Text-to-speech** — the script is converted to `.wav` by `edge-tts` using one of the available voices for the selected language
 6. **Output** — the raw text is always saved to `podcast_text.txt`, audio to `podcast.wav`
 
 The long format keeps its own planning (see below) and shares the narrator style.
@@ -204,7 +204,6 @@ Languages are defined as JSON files in the `lang/` folder. Any `.json` file plac
    | `topics` | List of technical domains the LLM can pick from |
    | `target_style` | Tone and style instructions passed to the LLM for every section |
    | `voice_model` | voice model for this language |
-   | `elevenlabs_voice` / `elevenlabs_speed` | optional, see [ElevenLabs voice](#elevenlabs-voice-optional) |
    | `voice_rate` | optional speaking rate relative to the voice's natural speed (e.g. `"+12%"`; default `"+0%"`) |
    | `pronunciations` | optional lexicon `{"GitHub": "guiteub"}`: before speech, each word is replaced by a spelling the voice reads correctly (foreign words are read with the sounds of the language). The subtitles keep the original word |
    | `fallback` | Default title and outline used when the model's answer cannot be parsed |
@@ -229,31 +228,6 @@ Languages are defined as JSON files in the `lang/` folder. Any `.json` file plac
 > **Validation:** if a JSON file is missing required keys or contains a syntax error, it is skipped with a warning and does not appear in the menu. The script will always run as long as at least one valid language file exists.
 
 ---
-
-## ElevenLabs voice (optional)
-
-By default the voice comes from `edge-tts`. If `ELEVENLABS_API_KEY` is set and a voice is chosen, the podcast is spoken by
-[ElevenLabs](https://elevenlabs.io) instead and the output is a real WAV file. If ElevenLabs fails (quota, network, invalid key),
-the generation logs a warning and falls back to `edge-tts`.
-
-| Setting | Where | Meaning |
-|---|---|---|
-| `ELEVENLABS_API_KEY` | environment | API key (required to enable ElevenLabs) |
-| `elevenlabs_voice` | language JSON file | voice ID for this language (or `ELEVENLABS_VOICE_ID` in the environment, which wins) |
-| `elevenlabs_speed` | language JSON file, optional | speaking speed, between 0.7 and 1.2 |
-| `ELEVENLABS_MODEL` | environment, optional | default `eleven_multilingual_v2` |
-| `ELEVENLABS_PARALLEL` | environment, optional | simultaneous requests, default 3 (lower it if your plan limits concurrency) |
-
-ElevenLabs bills per character: a long-format episode uses a lot of quota.
-
-Put the key in a `.env` file next to `main.py` (already git-ignored), or export it in your shell:
-
-```
-# .env
-ELEVENLABS_API_KEY=sk_...
-```
-
-A variable already set in the environment takes precedence over `.env`.
 
 ## Troubleshooting
 

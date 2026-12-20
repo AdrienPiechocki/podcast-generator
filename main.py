@@ -1,9 +1,6 @@
 import asyncio
 import hashlib
 import edge_tts
-import elevenlabs_tts
-import subtitles
-import wave
 import re
 import ollama
 import os
@@ -29,22 +26,6 @@ from contextlib import contextmanager
 from functools import lru_cache
 from collections import Counter
 from xml.sax.saxutils import escape
-
-def load_dotenv(path: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")) -> None:
-    """Lit les lignes CLE=valeur du fichier .env ; une variable déjà définie dans l'environnement est conservée."""
-    try:
-        lines = open(path, encoding="utf-8").read().splitlines()
-    except OSError:
-        return
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.removeprefix("export ").split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
-
-load_dotenv()
-
 
 # ---------------------------
 # 🪵 Logging
@@ -2272,21 +2253,6 @@ def restore_pronunciations(path: str, L: dict) -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(subs)
 
-def generate_audio_and_subs_elevenlabs(text, lang_data, audio_path, srt_path):
-    """Un vrai WAV et un VTT, mais la voix vient d'ElevenLabs."""
-    results = elevenlabs_tts.synthesize_all(
-        split_for_tts(text, elevenlabs_tts.MAX_CHARS), elevenlabs_tts.voice_id(lang_data), lang_data.get("elevenlabs_speed"))
-    all_cues, offset = [], 0.0
-    with wave.open(audio_path, "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(elevenlabs_tts.SAMPLE_RATE)
-        for pcm, phrases, seconds in results:
-            all_cues += subtitles.cues(phrases, offset)
-            wav.writeframes(pcm)
-            offset += seconds
-    subtitles.write_vtt(srt_path, all_cues)
-
 # ---------------------------
 # 🎧 Full pipeline
 # ---------------------------
@@ -2347,17 +2313,8 @@ def create_podcast(
 
     def speak():
         log.info(msgs["generating_audio"])
-        voice(apply_pronunciations(content, L))
+        asyncio.run(generate_audio_and_subs(apply_pronunciations(content, L), L["voice_model"], tmp_audio, tmp_srt, L.get("voice_rate", "+0%")))
         restore_pronunciations(tmp_srt, L)
-
-    def voice(content):
-        if elevenlabs_tts.enabled(L):
-            try:
-                generate_audio_and_subs_elevenlabs(content, L, tmp_audio, tmp_srt)
-                return
-            except Exception as e:
-                log.warning(f"ElevenLabs a échoué, bascule sur edge-tts : {e}")
-        asyncio.run(generate_audio_and_subs(content, L["voice_model"], tmp_audio, tmp_srt, L.get("voice_rate", "+0%")))
 
     try:
         # La vérification corrige le texte : la voix vient après. Elle libère aussi le modèle.
